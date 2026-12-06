@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="TimeTrack">
+  <title>TimeTrack</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header id="topbar">
+    <button id="prev-day" class="navbtn" aria-label="Previous day">‹</button>
+    <h1 id="title">Today</h1>
+    <button id="next-day" class="navbtn" aria-label="Next day">›</button>
+  </header>
+  <main id="view"></main>
+
+  <nav id="tabs">
+    <button data-tab="today" class="active"><span>⏱️</span>Day</button>
+    <button data-tab="week"><span>📊</span>Week</button>
+    <button data-tab="import"><span>📥</span>Import</button>
+    <button data-tab="more"><span>⚙️</span>More</button>
+  </nav>
+
+  <div id="sheet-backdrop" hidden></div>
+  <section id="sheet" hidden></section>
+  <div id="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
