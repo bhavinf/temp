@@ -41,7 +41,57 @@ async function apiError(res) {
   if (res.status === 400 && /api key/i.test(msg)) return 'Your Gemini API key is not valid. Check it in Settings.';
   if (res.status === 429) return 'The free Gemini limit was reached. Wait a minute (or until tomorrow) and try again.';
   if (res.status === 403) return 'This API key is not allowed to use Gemini. Create a new key in Google AI Studio.';
+  if (res.status === 404) return `Model not found: ${msg}`;
   return msg;
+}
+
+// Thinking settings by model family: keep replies fast (iPhone Safari drops requests idle for ~60 s).
+function thinkingConfig(model) {
+  if (/^gemini-2\.5-flash/.test(model)) return { thinkingBudget: 0 };
+  if (/^gemini-[3-9]/.test(model)) return { thinkingLevel: 'low' };
+  return null;
+}
+
+// Streams the answer (server-sent events) so the connection is never idle, and returns the full text.
+async function streamOnce(model, payload, useThinking) {
+  const gen = { ...payload.generationConfig };
+  const tc = useThinking ? thinkingConfig(model) : null;
+  if (tc) gen.thinkingConfig = tc;
+  const res = await fetch(`${GEMINI_BASE}/models/${model}:streamGenerateContent?alt=sse&key=${encodeURIComponent(state.ai.key)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...payload, generationConfig: gen }),
+  });
+  if (!res.ok) return { res };
+  let text = '', blocked = '', buf = '';
+  const handle = (line) => {
+    if (!line.startsWith('data:')) return;
+    const raw = line.slice(5).trim();
+    if (!raw || raw === '[DONE]') return;
+    try {
+      const d = JSON.parse(raw);
+      const cand = (d.candidates || [])[0];
+      (cand && cand.content && cand.content.parts || []).forEach((pt) => { if (pt.text && !pt.thought) text += pt.text; });
+      if (d.promptFeedback && d.promptFeedback.blockReason) blocked = d.promptFeedback.blockReason;
+    } catch {}
+  };
+  if (res.body && res.body.getReader) {
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop();
+      lines.forEach(handle);
+    }
+    buf += dec.decode();
+  } else {
+    buf = await res.text();
+  }
+  buf.split(/\r?\n/).forEach(handle);
+  return { text, blocked };
 }
 
 // Sends one request; walks through available models if one isn't usable on the free tier.
@@ -53,33 +103,46 @@ async function gemini({ system, contents, json = true }) {
     ai.model = ai.models[0];
     save();
   }
+  if (!navigator.onLine) throw new Error('Your phone is offline. Connect to the internet and try again.');
   const order = [ai.model, ...ai.models.filter((m) => m !== ai.model)].filter(Boolean).slice(0, 4);
-  const body = JSON.stringify({
+  const payload = {
     systemInstruction: { parts: [{ text: system }] },
     contents,
     generationConfig: json ? { responseMimeType: 'application/json' } : {},
-  });
+  };
   let lastErr;
   for (const model of order) {
-    let res;
-    try {
-      res = await fetch(`${GEMINI_BASE}/models/${model}:generateContent?key=${encodeURIComponent(ai.key)}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
-      });
-    } catch {
-      throw new Error("Couldn't reach Gemini. Check your internet connection.");
-    }
-    if (res.ok) {
-      const data = await res.json();
-      const cand = (data.candidates || [])[0];
-      const text = cand && cand.content && (cand.content.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('');
-      if (!text) throw new Error(data.promptFeedback && data.promptFeedback.blockReason ? `Gemini declined this request (${data.promptFeedback.blockReason}).` : 'Gemini returned an empty answer. Try again.');
+    let useThinking = true;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const t0 = Date.now();
+      let out;
+      try {
+        out = await streamOnce(model, payload, useThinking);
+      } catch (err) {
+        const secs = Math.round((Date.now() - t0) / 1000);
+        lastErr = `Couldn't reach Gemini (${err.message || 'network error'} after ${secs}s, model ${model}). ` +
+          (secs >= 50 ? 'The answer took too long.' : 'Check your connection, or turn off any VPN / content blocker.');
+        if (attempt < 2) { await new Promise((r) => setTimeout(r, 800)); continue; }
+        throw new Error(lastErr);
+      }
+      if (out.res) {
+        const msg = await apiError(out.res);
+        // A model that doesn't accept the speed setting: retry without it.
+        if (out.res.status === 400 && useThinking && /thinking/i.test(msg)) { useThinking = false; continue; }
+        lastErr = msg;
+        break;
+      }
+      if (!out.text) {
+        if (out.blocked) throw new Error(`Gemini declined this request (${out.blocked}).`);
+        lastErr = 'Gemini returned an empty answer. Try again.';
+        if (attempt < 2) continue;
+        throw new Error(lastErr);
+      }
       if (model !== ai.model) { ai.model = model; save(); }
-      return text;
+      return out.text;
     }
-    lastErr = await apiError(res);
-    // Try the next model only for "not available / no free quota" style errors.
-    if (![404, 429, 403].includes(res.status) && !(res.status === 400 && /model|billing|free/i.test(lastErr) && !/api key/i.test(lastErr))) break;
+    // Move on to the next model only for "not available / no free quota" style errors.
+    if (!/limit|quota|not found|not allowed|billing|free|unsupported|not supported/i.test(lastErr || '')) break;
   }
   throw new Error(lastErr);
 }
