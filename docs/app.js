@@ -16,6 +16,13 @@ const DEFAULT_STATE = {
     proteinTarget: 130,
     workoutsPerWeek: 4,
     unit: 'kg',
+    // Body profile (used to calculate targets automatically)
+    sex: '',            // male | female
+    age: '',
+    heightCm: '',
+    heightUnit: 'ftin', // cm | ftin
+    activity: 'moderate',
+    autoTargets: true,
     mealTimes: { breakfast: '08:30', lunch: '13:00', dinner: '19:30' },
   },
   workouts: [],       // {id, start, end, notes, exercises:[{name, group, sets:[{reps, weight}]}]}
@@ -48,7 +55,58 @@ function load() {
     return structuredClone(DEFAULT_STATE);
   }
 }
-function save() { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
+function save() {
+  syncTargets();
+  localStorage.setItem(STORE_KEY, JSON.stringify(state));
+}
+
+// ---------- Body-based targets ----------
+const ACTIVITY = {
+  sedentary: [1.2, 'Sedentary (desk job, little exercise)'],
+  light: [1.375, 'Light (exercise 1–3 days/week)'],
+  moderate: [1.55, 'Moderate (exercise 3–5 days/week)'],
+  very: [1.725, 'Very active (hard exercise 6–7 days/week)'],
+  extra: [1.9, 'Extra active (physical job + training)'],
+};
+const GOAL_KCAL = { lose: -450, maintain: 0, gain: 350 };
+const GOAL_PROTEIN = { lose: 2.0, maintain: 1.6, gain: 2.0 }; // g per kg
+
+function latestWeightKg() {
+  const w = [...(state.weights || [])].sort((a, b) => a.date.localeCompare(b.date)).pop();
+  if (!w) return null;
+  return state.settings.unit === 'lb' ? w.value * 0.453592 : w.value;
+}
+
+// Mifflin-St Jeor resting burn × activity, adjusted for the goal.
+function bodyTargets() {
+  const s = state.settings;
+  const kg = latestWeightKg();
+  const cm = num(s.heightCm), age = num(s.age);
+  if (!kg || !cm || !age || !['male', 'female'].includes(s.sex)) return null;
+  const bmr = 10 * kg + 6.25 * cm - 5 * age + (s.sex === 'male' ? 5 : -161);
+  const factor = (ACTIVITY[s.activity] || ACTIVITY.moderate)[0];
+  const maintenance = bmr * factor;
+  const floor = s.sex === 'male' ? 1500 : 1200;
+  const kcal = Math.max(floor, Math.round((maintenance + (GOAL_KCAL[s.goal] || 0)) / 10) * 10);
+  const protein = Math.round((kg * (GOAL_PROTEIN[s.goal] || 1.6)) / 5) * 5;
+  const bmi = kg / Math.pow(cm / 100, 2);
+  return { bmr: Math.round(bmr), maintenance: Math.round(maintenance / 10) * 10, kcal, protein, bmi: Math.round(bmi * 10) / 10, kg };
+}
+
+function syncTargets() {
+  if (!state || !state.settings || !state.settings.autoTargets) return;
+  const t = bodyTargets();
+  if (!t) return;
+  state.settings.calorieTarget = t.kcal;
+  state.settings.proteinTarget = t.protein;
+}
+
+function cmToFtIn(cm) {
+  const totalIn = num(cm) / 2.54;
+  let ft = Math.floor(totalIn / 12), inch = Math.round((totalIn - ft * 12) * 2) / 2;
+  if (inch >= 12) { ft += 1; inch -= 12; }
+  return [ft, inch];
+}
 
 // Photos live in IndexedDB (too large for localStorage).
 const photoDB = (() => {
@@ -537,15 +595,42 @@ const VIEWS = {
         <label>Your name</label><input data-setting="name" value="${esc(s.name)}" placeholder="Optional">
         <label>Goal</label>
         <select data-setting="goal">
-          ${[['lose', 'Lose fat'], ['maintain', 'Maintain / recomp'], ['gain', 'Build muscle']].map(([v, l]) => `<option value="${v}" ${s.goal === v ? 'selected' : ''}>${l}</option>`).join('')}
+          ${[['lose', 'Lose fat'], ['maintain', 'Maintain / recomp'], ['gain', 'Gain weight & build muscle']].map(([v, l]) => `<option value="${v}" ${s.goal === v ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
         <div class="grid2">
-          <div><label>Daily calories</label><input data-setting="calorieTarget" type="number" inputmode="numeric" value="${s.calorieTarget}"></div>
-          <div><label>Daily protein (g)</label><input data-setting="proteinTarget" type="number" inputmode="numeric" value="${s.proteinTarget}"></div>
-          <div><label>Workouts / week</label><input data-setting="workoutsPerWeek" type="number" inputmode="numeric" min="1" max="14" value="${s.workoutsPerWeek}"></div>
+          <div><label>Sex</label><select data-setting="sex"><option value="" ${!s.sex ? 'selected' : ''}>Select…</option><option value="male" ${s.sex === 'male' ? 'selected' : ''}>Male</option><option value="female" ${s.sex === 'female' ? 'selected' : ''}>Female</option></select></div>
+          <div><label>Age</label><input data-setting="age" type="number" inputmode="numeric" min="13" max="100" value="${esc(s.age)}"></div>
+        </div>
+        <label>Height <button class="btn-ghost btn-sm" data-action="toggle-height-unit" style="padding:0 4px">${s.heightUnit === 'cm' ? 'use ft/in' : 'use cm'}</button></label>
+        ${s.heightUnit === 'cm'
+          ? `<input data-height="cm" type="number" inputmode="decimal" step="0.5" placeholder="cm" value="${s.heightCm ? Math.round(num(s.heightCm) * 2) / 2 : ''}">`
+          : (() => { const [ft, inch] = s.heightCm ? cmToFtIn(s.heightCm) : ['', '']; return `<div class="grid2"><input data-height="ft" type="number" inputmode="numeric" placeholder="feet" value="${ft}"><input data-height="in" type="number" inputmode="decimal" step="0.5" placeholder="inches" value="${inch}"></div>`; })()}
+        <div class="grid2">
+          <div><label>Body weight (${s.unit})</label><input data-profile-weight type="number" inputmode="decimal" step="0.1" value="${(() => { const w = [...state.weights].sort((a, b) => a.date.localeCompare(b.date)).pop(); return w ? w.value : ''; })()}"></div>
           <div><label>Weight unit</label><select data-setting="unit"><option ${s.unit === 'kg' ? 'selected' : ''}>kg</option><option ${s.unit === 'lb' ? 'selected' : ''}>lb</option></select></div>
         </div>
-        <p class="muted small">Tip: a common protein target is 1.6–2.2 g per kg of body weight (0.7–1 g per lb).</p>
+        <label>Activity level</label>
+        <select data-setting="activity">${Object.entries(ACTIVITY).map(([k, [, l]]) => `<option value="${k}" ${s.activity === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        ${(() => {
+          const t = bodyTargets();
+          if (!t) return '<p class="muted small">Fill in sex, age, height and weight to get calorie and protein targets calculated for your body.</p>';
+          const goalTxt = { gain: `+${GOAL_KCAL.gain} kcal surplus to gain ~0.25–0.5 kg/week`, lose: `${GOAL_KCAL.lose} kcal deficit to lose ~0.4 kg/week`, maintain: 'no surplus or deficit' }[s.goal];
+          return `<div class="card" style="background:var(--card2);margin:12px 0 4px">
+            <div class="small" style="line-height:1.6">
+              BMI <b>${t.bmi}</b> · Resting burn <b>${t.bmr}</b> kcal<br>
+              Maintenance (with activity) <b>${t.maintenance}</b> kcal<br>
+              Your target: <b>${t.kcal} kcal</b> (${goalTxt})<br>
+              Protein: <b>${t.protein} g</b> (${GOAL_PROTEIN[s.goal]} g per kg)
+            </div>
+            <label class="row" style="margin-top:8px;color:var(--text)"><input type="checkbox" data-setting-bool="autoTargets" ${s.autoTargets ? 'checked' : ''} style="width:auto"> Use these targets automatically</label>
+          </div>`;
+        })()}
+        <div class="grid2">
+          <div><label>Daily calories${s.autoTargets && bodyTargets() ? ' (auto)' : ''}</label><input data-setting="calorieTarget" type="number" inputmode="numeric" value="${s.calorieTarget}" ${s.autoTargets && bodyTargets() ? 'disabled' : ''}></div>
+          <div><label>Daily protein (g)${s.autoTargets && bodyTargets() ? ' (auto)' : ''}</label><input data-setting="proteinTarget" type="number" inputmode="numeric" value="${s.proteinTarget}" ${s.autoTargets && bodyTargets() ? 'disabled' : ''}></div>
+          <div><label>Workouts / week</label><input data-setting="workoutsPerWeek" type="number" inputmode="numeric" min="1" max="14" value="${s.workoutsPerWeek}"></div>
+        </div>
+        <p class="muted small">Targets are estimates from the Mifflin-St Jeor formula. Log your weight weekly: they update automatically, and if your weight isn't moving the way you want, the app suggests adjusting by ~200 kcal.</p>
       </div>
 
       <div class="card">
@@ -716,6 +801,7 @@ const ACTIONS = {
   'start-workout': () => startWorkout(),
   'discard-workout': () => discardWorkout(false),
   'close-sheet': () => closeSheet(),
+  'toggle-height-unit': () => { state.settings.heightUnit = state.settings.heightUnit === 'cm' ? 'ftin' : 'cm'; save(); render(); },
 };
 
 function startWorkout(presetExercises) {
@@ -1212,8 +1298,28 @@ document.addEventListener('change', (e) => {
   const t = e.target;
   if (t.dataset.setting) {
     const k = t.dataset.setting;
-    state.settings[k] = ['calorieTarget', 'proteinTarget', 'workoutsPerWeek'].includes(k) ? Math.max(1, Math.round(num(t.value))) : t.value;
+    state.settings[k] = ['calorieTarget', 'proteinTarget', 'workoutsPerWeek', 'age'].includes(k) ? Math.max(1, Math.round(num(t.value))) : t.value;
     save(); toast('Saved');
+    if (currentTab === 'settings') render();
+  } else if (t.dataset.settingBool) {
+    state.settings[t.dataset.settingBool] = t.checked;
+    save(); render(); toast('Saved');
+  } else if (t.dataset.height) {
+    if (t.dataset.height === 'cm') state.settings.heightCm = num(t.value) || '';
+    else {
+      const box = t.closest('.grid2');
+      const ft = num($('[data-height=ft]', box).value), inch = num($('[data-height=in]', box).value);
+      state.settings.heightCm = ft || inch ? Math.round((ft * 12 + inch) * 2.54 * 10) / 10 : '';
+    }
+    save(); render(); toast('Saved');
+  } else if (t.dataset.profileWeight !== undefined) {
+    const v = round1(num(t.value));
+    if (v > 0) {
+      const d = dateKey();
+      state.weights = state.weights.filter((w) => w.date !== d);
+      state.weights.push({ date: d, value: v });
+      save(); render(); toast('Weight saved (also logged in Progress)');
+    }
   } else if (t.dataset.mealTime) {
     if (t.value) { state.settings.mealTimes[t.dataset.mealTime] = t.value; save(); toast('Saved'); }
   } else if (t.dataset.exercisePhoto !== undefined && t.files[0]) {
@@ -1255,7 +1361,7 @@ window.addEventListener('DOMContentLoaded', () => {
   handleDeepLink();
 });
 $('#settings-btn').addEventListener('click', () => go('settings'));
-const APP_VERSION = '2.502';
+const APP_VERSION = '2.503';
 if ('serviceWorker' in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
   let reloaded = false;

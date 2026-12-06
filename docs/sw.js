@@ -1,6 +1,6 @@
 // Offline support. Network first (so updates show up right away),
 // falling back to the cached copy when offline.
-const CACHE = 'fittrack-v9';
+const CACHE = 'fittrack-v10';
 const ASSETS = [
   './',
   './index.html',
