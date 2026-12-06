@@ -578,7 +578,7 @@ const VIEWS = {
         </div>
         <button class="btn-danger btn-block" data-action="reset" style="margin-top:10px">Delete all data</button>
       </div>
-      <p class="center muted small">FitTrack · works offline · no account needed</p>`;
+      <p class="center muted small">FitTrack v${APP_VERSION} · works offline · no account needed</p>`;
   },
 };
 
@@ -1255,5 +1255,14 @@ window.addEventListener('DOMContentLoaded', () => {
   handleDeepLink();
 });
 $('#settings-btn').addEventListener('click', () => go('settings'));
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+const APP_VERSION = '2.1';
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  // When a new version takes over, reload once so it shows immediately.
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !reloaded) { reloaded = true; location.reload(); }
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});
+}
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
