@@ -1,10 +1,11 @@
 // Offline support: serve from cache, refresh the cache in the background.
-const CACHE = 'fittrack-v1';
+const CACHE = 'fittrack-v2';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
+  './ai.js',
   './data.js',
   './manifest.webmanifest',
   './icons/icon-192.png',

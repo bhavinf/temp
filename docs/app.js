@@ -23,6 +23,9 @@ const DEFAULT_STATE = {
   weights: [],        // {date, value}
   customExercises: [],// {name, group}
   activeWorkoutId: null,
+  chat: [],           // {id, role:'user'|'model', text, photoId, actions, origin, ts}
+  ai: { key: '', model: '', models: [] },
+  coachTip: null,     // {date, text}
 };
 
 let state = load();
@@ -39,6 +42,7 @@ function load() {
         ...raw.settings,
         mealTimes: { ...DEFAULT_STATE.settings.mealTimes, ...(raw.settings || {}).mealTimes },
       },
+      ai: { ...DEFAULT_STATE.ai, ...raw.ai },
     };
   } catch {
     return structuredClone(DEFAULT_STATE);
@@ -331,7 +335,7 @@ let currentTab = 'today';
 let foodDay = dateKey();
 let timerHandle = null;
 
-const TITLES = { today: 'Today', workout: 'Workout', food: 'Food', progress: 'Progress', settings: 'Settings' };
+const TITLES = { today: 'Today', workout: 'Workout', coach: 'Coach', food: 'Food', progress: 'Progress', settings: 'Settings' };
 
 function render() {
   clearInterval(timerHandle);
@@ -341,13 +345,19 @@ function render() {
   view.innerHTML = VIEWS[currentTab]();
   hydratePhotos(view);
   if (currentTab === 'workout' && activeWorkout()) startTimer();
+  if (currentTab === 'today') loadCoachTip();
+  document.body.classList.toggle('on-coach', currentTab === 'coach');
 }
 
 function go(tab) {
   currentTab = tab;
   render();
-  window.scrollTo(0, 0);
+  if (tab === 'coach') scrollChat(); else window.scrollTo(0, 0);
 }
+
+// While typing, hide the tab bar so the message box sits right above the keyboard.
+document.addEventListener('focusin', (e) => { if (e.target.matches('textarea, input:not([type=file])')) document.body.classList.add('kb-open'); });
+document.addEventListener('focusout', () => setTimeout(() => { if (!document.activeElement || !document.activeElement.matches('textarea, input')) document.body.classList.remove('kb-open'); }, 100));
 
 const VIEWS = {
   today() {
@@ -381,8 +391,10 @@ const VIEWS = {
         </div>
       </div>
 
+      ${coachTipCard()}
+
       <div class="card">
-        <h2>Suggestions for you</h2>
+        <h2>Quick reminders</h2>
         ${suggestions.length ? suggestions.slice(0, 6).map((x) => `
           <div class="suggestion" ${x.action ? `data-action="${x.action}" data-arg="${x.arg || ''}"` : ''}>
             <div class="ico">${x.ico}</div><div><b>${esc(x.title)}</b><p>${esc(x.text)}</p></div>
@@ -398,6 +410,7 @@ const VIEWS = {
     if (aw) return activeWorkoutView(aw);
     const done = finishedWorkouts();
     return `
+      ${hasAI() ? `<div class="card"><h3>💬 Tell the coach what you did</h3><p class="muted small" style="margin:0 0 6px">e.g. “2 sets of dual axis incline press, 10 reps at 40 kg” — or send a photo.</p>${composerHTML('workout', 'Describe your sets…')}${recentReplyHTML('workout')}</div>` : ''}
       <button class="btn-primary btn-block" data-action="start-workout" style="margin-top:8px">＋ Start workout</button>
       ${done.length ? `<button class="btn-block" data-action="repeat-workout" data-arg="${done[0].id}" style="margin-top:8px">↻ Repeat last workout (${esc(done[0].exercises.map((e) => e.name).slice(0, 3).join(', '))}${done[0].exercises.length > 3 ? '…' : ''})</button>` : ''}
       <div class="card">
@@ -420,6 +433,7 @@ const VIEWS = {
     const t = totals(meals);
     const s = state.settings;
     return `
+      ${hasAI() && isToday ? `<div class="card"><h3>💬 What did you eat?</h3><p class="muted small" style="margin:0 0 6px">Snap or describe it — the coach estimates calories & protein and logs it.</p>${composerHTML('food', 'e.g. paneer wrap and a mango lassi')}${recentReplyHTML('food')}</div>` : ''}
       <div class="daynav">
         <button data-action="food-day" data-arg="-1">‹</button>
         <b>${isToday ? 'Today' : fmtDate(parseKey(key), { weekday: 'long', month: 'short', day: 'numeric' })}</b>
@@ -517,6 +531,7 @@ const VIEWS = {
     const s = state.settings;
     const mt = s.mealTimes;
     return `
+      ${aiSettingsCard()}
       <div class="card">
         <h2>Profile & goals</h2>
         <label>Your name</label><input data-setting="name" value="${esc(s.name)}" placeholder="Optional">
@@ -597,6 +612,7 @@ function activeWorkoutView(w) {
       <div><div class="muted small">Started ${fmtTime(w.start)}</div><div class="timer" id="timer">0:00</div></div>
       <button class="btn-primary" data-action="finish-workout">Finish</button>
     </div>
+    ${hasAI() ? `<div class="card"><h3>💬 Log by talking or photo</h3>${composerHTML('workout', 'e.g. 2 sets of 10 at 40 kg on dual axis incline press')}${recentReplyHTML('workout')}</div>` : ''}
     ${w.exercises.map((e, i) => {
       const [rl, wl] = unitLabels(e.group);
       const prev = lastPerformance(e.name, w.id);
@@ -614,7 +630,11 @@ function activeWorkoutView(w) {
               ${e.sets.map((st, j) => `<tr data-action="edit-set" data-arg="${i}:${j}"><td>${j + 1}</td><td>${num(st.reps)}</td><td>${num(st.weight) || '—'}</td>
                 <td><button class="x" data-action="remove-set" data-arg="${i}:${j}" aria-label="Remove set">✕</button></td></tr>`).join('')}
             </table>` : ''}
-          <button class="btn-block btn-sm" data-action="add-set" data-arg="${i}" style="margin-top:6px">＋ Add set</button>
+          ${(e.photos || []).length ? `<div class="photo-strip">${e.photos.map((p) => `<img class="thumb" data-photo="${p}" alt="">`).join('')}</div>` : ''}
+          <div class="row" style="margin-top:6px">
+            <button class="btn-sm grow" data-action="add-set" data-arg="${i}">＋ Add set</button>
+            <label class="btn btn-sm file-btn" style="margin:0;color:var(--text)">📷 Photo<input type="file" accept="image/*" data-exercise-photo="${i}"></label>
+          </div>
         </div>`;
     }).join('')}
     <button class="btn-primary btn-block" data-action="add-exercise">＋ Add exercise</button>
@@ -677,6 +697,7 @@ function openSheet(html, onMount) {
   sheet.innerHTML = html;
   sheet.hidden = false;
   $('#sheet-backdrop').hidden = false;
+  document.body.classList.add('sheet-open');
   hydratePhotos(sheet);
   if (onMount) onMount(sheet);
 }
@@ -684,13 +705,21 @@ function closeSheet() {
   $('#sheet').hidden = true;
   $('#sheet-backdrop').hidden = true;
   $('#sheet').innerHTML = '';
+  $('#sheet').classList.remove('tall');
+  document.body.classList.remove('sheet-open');
 }
 
 // ---------- Actions ----------
 const ACTIONS = {
   tab: (arg) => go(arg),
 
-  'start-workout': (_, presetExercises) => {
+  'start-workout': () => startWorkout(),
+  'discard-workout': () => discardWorkout(false),
+  'close-sheet': () => closeSheet(),
+};
+
+function startWorkout(presetExercises) {
+  {
     if (activeWorkout()) return go('workout');
     const w = { id: uid(), start: new Date().toISOString(), end: null, notes: '', exercises: presetExercises || [] };
     state.workouts.push(w);
@@ -698,11 +727,13 @@ const ACTIONS = {
     save();
     go('workout');
     if (!w.exercises.length) ACTIONS['add-exercise']();
-  },
+  }
+}
 
+Object.assign(ACTIONS, {
   'repeat-workout': (id) => {
     const src = state.workouts.find((w) => w.id === id);
-    ACTIONS['start-workout'](null, src.exercises.map((e) => ({ name: e.name, group: e.group, sets: [] })));
+    startWorkout(src.exercises.map((e) => ({ name: e.name, group: e.group, sets: [] })));
   },
 
   'add-exercise': () => {
@@ -711,18 +742,20 @@ const ACTIONS = {
     const groups = {};
     allExercises().forEach((e) => (groups[e.group] = groups[e.group] || []).push(e.name));
     openSheet(`
-      <h2>Add exercise</h2>
-      <input id="ex-search" placeholder="Search or type a new exercise" autocomplete="off">
-      <div id="ex-custom" class="hidden" style="margin-top:8px">
-        <label>Muscle group for this new exercise</label>
-        <select id="ex-group">${[...MUSCLE_GROUPS, 'Other'].map((g) => `<option>${g}</option>`).join('')}</select>
-        <button class="btn-primary btn-block" id="ex-create" style="margin-top:8px">Add “<span></span>”</button>
+      <div class="row between"><h2>Add exercise</h2><button class="btn-ghost" data-action="close-sheet">Close</button></div>
+      <input id="ex-search" placeholder="Search, or type any exercise name" autocomplete="off" enterkeyhint="done">
+      <div id="ex-custom" class="hidden custom-ex">
+        <button class="btn-primary btn-block" id="ex-create">＋ Add “<span></span>”</button>
+        <div class="row" style="margin-top:6px"><span class="muted small">Muscle group:</span>
+          <select id="ex-group" class="grow" style="padding:7px 10px">${[...MUSCLE_GROUPS, 'Other'].map((g) => `<option>${g}</option>`).join('')}</select></div>
       </div>
       <div id="ex-list">
         ${recent.length ? `<label>Recent</label><div class="chips">${recent.slice(0, 10).map((n) => `<button class="chip" data-pick="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : ''}
         ${Object.entries(groups).map(([g, names]) => `<label>${g}</label><div class="chips">${names.map((n) => `<button class="chip" data-pick="${esc(n)}">${esc(n)}</button>`).join('')}</div>`).join('')}
       </div>`, (sheet) => {
+      sheet.classList.add('tall');
       const search = $('#ex-search', sheet);
+      search.focus();
       const pick = (name, group) => {
         const w = activeWorkout();
         w.exercises.push({ name, group: group || groupOf(name), sets: [] });
@@ -749,13 +782,24 @@ const ACTIONS = {
         });
         $('#ex-custom', sheet).classList.toggle('hidden', !q || anyExact);
         $('#ex-create span', sheet).textContent = search.value.trim();
+        $('#ex-group', sheet).value = guessGroup(q);
+      });
+      search.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Enter') return;
+        ev.preventDefault();
+        const q = search.value.trim().toLowerCase();
+        if (!q) return;
+        const exact = allExercises().find((x) => x.name.toLowerCase() === q);
+        if (exact) return pick(exact.name);
+        $('#ex-create', sheet).click();
       });
       $('#ex-create', sheet).addEventListener('click', () => {
         const name = search.value.trim();
         const group = $('#ex-group', sheet).value;
         if (!name) return;
-        state.customExercises.push({ name, group });
-        pick(name, group);
+        const pretty = name.replace(/\b\w/g, (c) => c.toUpperCase());
+        state.customExercises.push({ name: pretty, group });
+        pick(pretty, group);
       });
     });
   },
@@ -781,7 +825,7 @@ const ACTIONS = {
     w.exercises = w.exercises.filter((e) => e.sets.length);
     if (!w.exercises.length) {
       if (!confirm('No sets logged. Discard this workout?')) return;
-      return ACTIONS['discard-workout'](null, true);
+      return discardWorkout(true);
     }
     w.end = new Date().toISOString();
     state.activeWorkoutId = null;
@@ -801,19 +845,13 @@ const ACTIONS = {
       <button class="btn-primary btn-block" data-action="close-sheet">Done</button>`);
   },
 
-  'discard-workout': (_, skipConfirm) => {
-    if (!skipConfirm && !confirm('Discard this workout? This cannot be undone.')) return;
-    state.workouts = state.workouts.filter((w) => w.id !== state.activeWorkoutId);
-    state.activeWorkoutId = null;
-    save(); render();
-  },
 
   'view-workout': (id) => {
     const w = state.workouts.find((x) => x.id === id);
     openSheet(`
       <h2>${fmtDate(w.start, { weekday: 'long', month: 'long', day: 'numeric' })}</h2>
       <p class="muted small" style="margin:0">${fmtTime(w.start)} · ${durationMin(w)} min · ${setCount(w)} sets · ${Math.round(volume(w)).toLocaleString()} ${state.settings.unit} volume</p>
-      ${w.exercises.map((e) => `<div class="list-item"><div class="grow"><div class="title">${esc(e.name)}</div><div class="muted small">${esc(summarizeSets(e.sets, e.group))}</div></div></div>`).join('')}
+      ${w.exercises.map((e) => `<div class="list-item"><div class="grow"><div class="title">${esc(e.name)}</div><div class="muted small">${esc(summarizeSets(e.sets, e.group))}</div>${(e.photos || []).length ? `<div class="photo-strip">${e.photos.map((p) => `<img class="thumb" data-photo="${p}" alt="">`).join('')}</div>` : ''}</div></div>`).join('')}
       ${w.notes ? `<p><i>${esc(w.notes)}</i></p>` : ''}
       <button class="btn-primary btn-block" data-action="repeat-workout" data-arg="${w.id}" style="margin-top:10px">↻ Do this workout again</button>
       <button class="btn-danger btn-block" data-action="delete-workout" data-arg="${w.id}">Delete workout</button>`);
@@ -883,7 +921,7 @@ const ACTIONS = {
     const photos = await photoDB.all();
     const photoData = {};
     for (const [id, blob] of Object.entries(photos)) photoData[id] = await blobToDataURL(blob);
-    const data = JSON.stringify({ app: 'fittrack', version: 1, exportedAt: new Date().toISOString(), state, photos: photoData });
+    const data = JSON.stringify({ app: 'fittrack', version: 1, exportedAt: new Date().toISOString(), state: { ...state, ai: { key: '', model: '', models: [] } }, photos: photoData });
     const file = new File([data], `fittrack-backup-${dateKey()}.json`, { type: 'application/json' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try { await navigator.share({ files: [file], title: 'FitTrack backup' }); return; } catch (e) { if (e.name === 'AbortError') return; }
@@ -903,8 +941,14 @@ const ACTIONS = {
     save(); go('today'); toast('All data deleted');
   },
 
-  'close-sheet': () => closeSheet(),
-};
+});
+
+function discardWorkout(skipConfirm) {
+  if (!skipConfirm && !confirm('Discard this workout? This cannot be undone.')) return;
+  state.workouts = state.workouts.filter((w) => w.id !== state.activeWorkoutId);
+  state.activeWorkoutId = null;
+  save(); render();
+}
 
 function newPRs(w) {
   const out = [];
@@ -931,6 +975,20 @@ function guessMealType() {
   const mt = state.settings.mealTimes;
   const pts = ['breakfast', 'lunch', 'dinner'].map((t) => [t, Math.abs(m - minutesOf(mt[t]))]).sort((a, b) => a[1] - b[1]);
   return pts[0][1] <= 120 ? pts[0][0] : 'snack';
+}
+
+function guessGroup(q) {
+  const rules = [
+    [/run|treadmill|cycl|bike|row(ing|er)\b|ellip|swim|walk|jump rope|stair|cardio|hiit/, 'Cardio'],
+    [/squat|leg|lunge|calf|hip thrust|glute|hamstring|quad|deadlift|rdl|step.?up|adductor|abductor/, 'Legs'],
+    [/curl|tricep|bicep|skull|kickback|forearm|wrist|hammer/, 'Arms'],
+    [/shoulder|overhead|lateral|rear delt|arnold|upright|military|shrug/, 'Shoulders'],
+    [/row|pull|lat\b|lats|chin|back|face pull/, 'Back'],
+    [/bench|chest|incline|decline|fly|flye|pec|push.?up|dip|press/, 'Chest'],
+    [/plank|crunch|ab\b|abs|core|sit.?up|oblique|twist|leg raise/, 'Core'],
+  ];
+  const hit = rules.find(([re]) => re.test(q));
+  return hit ? hit[1] : 'Other';
 }
 
 function setSheet(i, j) {
@@ -994,6 +1052,7 @@ function mealSheet(meal, defaultType, openCamera) {
       <div><label>Calories (kcal)</label><input id="m-kcal" type="number" inputmode="numeric" value="${m.kcal || ''}" placeholder="optional"></div>
       <div><label>Protein (g)</label><input id="m-protein" type="number" inputmode="numeric" value="${m.protein || ''}" placeholder="optional"></div>
     </div>
+    ${hasAI() ? '<button class="btn-sm btn-block" id="m-ai" style="margin-top:8px">✨ Estimate calories & protein with AI</button>' : ''}
     <label>Photo</label>
     <div class="row">
       <label class="btn btn-sm file-btn" style="margin:0;color:var(--text)">📸 Camera<input id="m-cam" type="file" accept="image/*" capture="environment"></label>
@@ -1032,6 +1091,25 @@ function mealSheet(meal, defaultType, openCamera) {
       pendingPhoto = null; removePhoto = true;
       prev.classList.add('hidden'); prev.removeAttribute('src');
       $('#m-rmphoto', sheet).classList.add('hidden');
+    });
+
+    const aiBtn = $('#m-ai', sheet);
+    if (aiBtn) aiBtn.addEventListener('click', async () => {
+      let photo = pendingPhoto;
+      if (!photo && m.photoId && !removePhoto) photo = await photoDB.get(m.photoId);
+      if (!text.value.trim() && !photo) return toast('Describe the meal or add a photo first');
+      aiBtn.disabled = true; aiBtn.textContent = '✨ Estimating…';
+      try {
+        const est = await estimateMeal(text.value.trim(), photo);
+        if (!text.value.trim() && est.description) text.value = est.description;
+        if (est.kcal) kcal.value = Math.round(num(est.kcal));
+        if (est.protein) prot.value = Math.round(num(est.protein));
+        aiBtn.textContent = '✨ Estimated — edit if needed';
+      } catch (err) {
+        toast(err.message);
+        aiBtn.textContent = '✨ Estimate calories & protein with AI';
+      }
+      aiBtn.disabled = false;
     });
 
     $('#m-save', sheet).addEventListener('click', async () => {
@@ -1108,7 +1186,8 @@ async function importBackup(file) {
       const blob = await (await fetch(url)).blob();
       await photoDB.put(id, blob);
     }
-    localStorage.setItem(STORE_KEY, JSON.stringify(data.state));
+    const ai = state.ai;
+    localStorage.setItem(STORE_KEY, JSON.stringify({ ...data.state, ai }));
     state = load();
     photoURLs.clear();
     go('today');
@@ -1125,7 +1204,7 @@ document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-action]');
   if (!el) return;
   const fn = ACTIONS[el.dataset.action];
-  if (fn) { e.stopPropagation(); if (el.closest('#sheet') && !['close-sheet'].includes(el.dataset.action)) closeSheet(); fn(el.dataset.arg); }
+  if (fn) { e.stopPropagation(); if (el.closest('#sheet') && !['close-sheet'].includes(el.dataset.action)) closeSheet(); fn(el.dataset.arg, el); }
 });
 $('#sheet-backdrop').addEventListener('click', closeSheet);
 
@@ -1137,6 +1216,17 @@ document.addEventListener('change', (e) => {
     save(); toast('Saved');
   } else if (t.dataset.mealTime) {
     if (t.value) { state.settings.mealTimes[t.dataset.mealTime] = t.value; save(); toast('Saved'); }
+  } else if (t.dataset.exercisePhoto !== undefined && t.files[0]) {
+    const i = Number(t.dataset.exercisePhoto);
+    const file = t.files[0];
+    t.value = '';
+    compressImage(file).then(async (blob) => {
+      const id = uid();
+      await photoDB.put(id, blob);
+      const ex = activeWorkout().exercises[i];
+      ex.photos = [...(ex.photos || []), id];
+      save(); render(); toast('Photo added');
+    }).catch((err) => toast(err.message));
   } else if (t.dataset.actionChange === 'import' && t.files[0]) {
     importBackup(t.files[0]);
     t.value = '';
@@ -1158,9 +1248,12 @@ function handleDeepLink() {
   if (log) { history.replaceState(null, '', location.pathname); ACTIONS['add-meal'](MEAL_TYPES.includes(log) ? log : null); }
 }
 
-// ---------- Boot ----------
-if (activeWorkout()) currentTab = 'workout';
-render();
-handleDeepLink();
+// ---------- Boot (after ai.js has loaded) ----------
+window.addEventListener('DOMContentLoaded', () => {
+  if (activeWorkout()) currentTab = 'workout';
+  render();
+  handleDeepLink();
+});
+$('#settings-btn').addEventListener('click', () => go('settings'));
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

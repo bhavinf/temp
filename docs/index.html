@@ -15,15 +15,15 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <header id="topbar"><h1 id="title">Today</h1></header>
+  <header id="topbar"><h1 id="title">Today</h1><button id="settings-btn" aria-label="Settings">⚙️</button></header>
   <main id="view"></main>
 
   <nav id="tabs">
     <button data-tab="today" class="active"><span>🏠</span>Today</button>
     <button data-tab="workout"><span>🏋️</span>Workout</button>
+    <button data-tab="coach"><span>💬</span>Coach</button>
     <button data-tab="food"><span>🍽️</span>Food</button>
     <button data-tab="progress"><span>📈</span>Progress</button>
-    <button data-tab="settings"><span>⚙️</span>Settings</button>
   </nav>
 
   <div id="sheet-backdrop" hidden></div>
@@ -32,5 +32,6 @@
 
   <script src="data.js"></script>
   <script src="app.js"></script>
+  <script src="ai.js"></script>
 </body>
 </html>
