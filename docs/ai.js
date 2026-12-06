@@ -619,6 +619,9 @@ function aiSettingsCard() {
       <label>Model</label>
       <select id="ai-model">${ai.models.map((m) => `<option ${m === ai.model ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
       <p class="muted small">Chosen automatically. If you hit limits, the app tries the next model on its own.</p>
+      <button class="btn-primary btn-block" data-action="ai-selftest" ${selfTest && selfTest.running ? 'disabled' : ''}>🧪 ${selfTest && selfTest.running ? 'Testing…' : 'Run AI self-test'}</button>
+      ${selfTestHTML()}
+      <p class="muted small">The self-test makes ~5 real Gemini calls (uses a little of your free quota) and asks for the microphone. It logs nothing.</p>
       <button class="btn-danger btn-block" data-action="ai-remove-key">Remove API key</button>
     </div>`;
 }
@@ -646,4 +649,112 @@ function recentReplyHTML(origin) {
   if (coachBusy && last && last.role === 'user') return '<div class="msg bot typing"><span></span><span></span><span></span></div>';
   if (!last || last.role !== 'model' || Date.now() - new Date(last.ts) > 15 * 60e3) return '';
   return chatMessageHTML(last);
+}
+
+// ---------- AI self-test (runs real Gemini calls on this device; logs nothing) ----------
+let selfTest = null; // { running, steps: [{name, ok, detail}] }
+
+function testImageBlob() {
+  const c = document.createElement('canvas');
+  c.width = 480; c.height = 200;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = '#000'; g.font = 'bold 44px sans-serif';
+  g.fillText('LEG PRESS', 30, 80);
+  g.fillText('3 x 12 @ 90 kg', 30, 150);
+  return new Promise((res) => c.toBlob(res, 'image/jpeg', 0.9));
+}
+
+function testToneWav(seconds = 1, rate = 16000) {
+  const n = seconds * rate;
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const w = (o, s) => [...s].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.sin(2 * Math.PI * 440 * i / rate) * 8000, true);
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+async function runSelfTest() {
+  if (selfTest && selfTest.running) return;
+  selfTest = { running: true, steps: [], at: new Date().toLocaleString() };
+  const step = async (name, fn) => {
+    const s = { name, ok: null, detail: 'running…' };
+    selfTest.steps.push(s);
+    render();
+    const t0 = performance.now();
+    try {
+      s.detail = (await fn()) || 'ok';
+      s.ok = true;
+    } catch (err) {
+      s.ok = false;
+      s.detail = err.message || String(err);
+    }
+    s.detail += ` (${((performance.now() - t0) / 1000).toFixed(1)}s)`;
+    render();
+  };
+
+  await step('API key & model list', async () => {
+    const models = await discoverModels(state.ai.key);
+    state.ai.models = models;
+    if (!models.includes(state.ai.model)) state.ai.model = models[0];
+    save();
+    return `${models.length} models; using ${state.ai.model}`;
+  });
+  await step('Chat + logging (text)', async () => {
+    const out = parseJSON(await gemini({ system: COACH_SYSTEM, contents: [{ role: 'user', parts: [{ text: `My current data:\n${JSON.stringify(coachContext())}\n\nMy message: I just did 2 sets of bench press, 10 reps at 40 kg` }] }] }));
+    const a = (out.actions || []).find((x) => x.type === 'log_sets');
+    if (!a) throw new Error(`No sets would be logged. Reply: "${String(out.reply || '').slice(0, 80)}"`);
+    const ok = a.sets && a.sets.length === 2 && a.sets.every((x) => num(x.reps) === 10 && num(x.weight) === 40);
+    if (!ok) throw new Error(`Understood wrongly: ${JSON.stringify(a).slice(0, 120)}`);
+    return `would log ${a.exercise}: 2 × 10 @ 40 (used ${state.ai.model})`;
+  });
+  await step('Meal estimate', async () => {
+    const est = await estimateMeal('2 boiled eggs and a banana', null);
+    const k = num(est.kcal), p = num(est.protein);
+    if (k < 150 || k > 600 || p < 5 || p > 40) throw new Error(`Odd estimate: ${k} kcal, ${p} g protein`);
+    return `${Math.round(k)} kcal, ${Math.round(p)} g protein`;
+  });
+  await step('Photo understanding', async () => {
+    const img = await testImageBlob();
+    const out = parseJSON(await gemini({ system: 'Answer only with JSON.', contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: await blobToBase64(img) } }, { text: 'Read this image. Reply as JSON: {"exercise": string, "sets": number, "reps": number, "weight": number}' }] }] }));
+    if (!/leg\s*press/i.test(out.exercise || '') || num(out.reps) !== 12) throw new Error(`Misread: ${JSON.stringify(out).slice(0, 100)}`);
+    return `read "${out.exercise} ${out.sets}×${out.reps} @ ${out.weight}"`;
+  });
+  await step('Voice (audio accepted)', async () => {
+    const out = parseJSON(await gemini({ system: 'Answer only with JSON.', contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: await blobToBase64(testToneWav()) } }, { text: 'This is a test clip. Reply as JSON: {"heard": "short description of the sound"}' }] }] }));
+    return `Gemini heard: "${String(out.heard || '').slice(0, 60)}"`;
+  });
+  await step('Microphone on this phone', async () => {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) throw new Error('Recording not supported in this browser');
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => { throw new Error('Microphone permission was denied'); });
+    stream.getTracks().forEach((t) => t.stop());
+    return `allowed (records as ${pickMime() || 'default format'})`;
+  });
+  await step('Spoken replies', async () => {
+    if (!('speechSynthesis' in window)) throw new Error('Text-to-speech not available');
+    speak('Self test complete.');
+    return 'you should hear "Self test complete"';
+  });
+
+  selfTest.running = false;
+  render();
+}
+
+ACTIONS['ai-selftest'] = () => runSelfTest();
+ACTIONS['ai-selftest-copy'] = async () => {
+  const text = `FitTrack v${APP_VERSION} AI self-test, ${selfTest.at}\n${navigator.userAgent}\nstandalone: ${!!navigator.standalone}\n` +
+    selfTest.steps.map((s) => `${s.ok ? 'PASS' : s.ok === false ? 'FAIL' : '...'} ${s.name}: ${s.detail}`).join('\n');
+  try { await navigator.clipboard.writeText(text); toast('Results copied — paste them to Claude'); } catch { prompt('Copy these results:', text); }
+};
+
+function selfTestHTML() {
+  if (!selfTest) return '';
+  return `<div class="selftest">${selfTest.steps.map((s) => `
+      <div class="row small" style="align-items:flex-start;margin:6px 0"><span>${s.ok === null ? '⏳' : s.ok ? '✅' : '❌'}</span>
+      <div class="grow"><b>${esc(s.name)}</b><div class="muted">${esc(s.detail)}</div></div></div>`).join('')}
+    ${selfTest.running ? '' : `<button class="btn-sm btn-block" data-action="ai-selftest-copy">📋 Copy results</button>`}</div>`;
 }
