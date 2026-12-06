@@ -52,46 +52,94 @@ function thinkingConfig(model) {
   return null;
 }
 
+// Diagnostics for the last AI requests (shown in Settings; never includes the key).
+const aiLog = [];
+function logAI(entry) {
+  aiLog.unshift({ at: new Date().toLocaleTimeString(), ...entry });
+  aiLog.length = Math.min(aiLog.length, 12);
+}
+
+// Lets the user cancel a request that is taking too long.
+let currentAbort = null;
+let busySince = 0;
+
+const FIRST_BYTE_MS = 45000; // no answer at all
+const IDLE_MS = 30000;       // answer started, then stalled
+const TOTAL_MS = 100000;     // hard limit
+
 // Streams the answer (server-sent events) so the connection is never idle, and returns the full text.
 async function streamOnce(model, payload, useThinking) {
   const gen = { ...payload.generationConfig };
   const tc = useThinking ? thinkingConfig(model) : null;
   if (tc) gen.thinkingConfig = tc;
-  const res = await fetch(`${GEMINI_BASE}/models/${model}:streamGenerateContent?alt=sse&key=${encodeURIComponent(state.ai.key)}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...payload, generationConfig: gen }),
-  });
-  if (!res.ok) return { res };
-  let text = '', blocked = '', buf = '';
-  const handle = (line) => {
-    if (!line.startsWith('data:')) return;
-    const raw = line.slice(5).trim();
-    if (!raw || raw === '[DONE]') return;
-    try {
-      const d = JSON.parse(raw);
-      const cand = (d.candidates || [])[0];
-      (cand && cand.content && cand.content.parts || []).forEach((pt) => { if (pt.text && !pt.thought) text += pt.text; });
-      if (d.promptFeedback && d.promptFeedback.blockReason) blocked = d.promptFeedback.blockReason;
-    } catch {}
-  };
-  if (res.body && res.body.getReader) {
-    const reader = res.body.getReader();
-    const dec = new TextDecoder();
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      const lines = buf.split(/\r?\n/);
-      buf = lines.pop();
-      lines.forEach(handle);
+  const ctrl = new AbortController();
+  currentAbort = ctrl;
+  const t0 = Date.now();
+  const log = { model, thinking: tc ? JSON.stringify(tc) : 'default', status: '…', bytes: 0, events: 0, ms: 0 };
+  let why = '';
+  let timer = setTimeout(() => { why = `no answer after ${FIRST_BYTE_MS / 1000}s`; ctrl.abort(); }, FIRST_BYTE_MS);
+  const total = setTimeout(() => { why = `answer not finished after ${TOTAL_MS / 1000}s`; ctrl.abort(); }, TOTAL_MS);
+  const bump = () => { clearTimeout(timer); timer = setTimeout(() => { why = `answer stalled for ${IDLE_MS / 1000}s`; ctrl.abort(); }, IDLE_MS); };
+  const done = () => { clearTimeout(timer); clearTimeout(total); log.ms = Date.now() - t0; logAI(log); if (currentAbort === ctrl) currentAbort = null; };
+  let text = '', blocked = '', finish = '', buf = '';
+  try {
+    const res = await fetch(`${GEMINI_BASE}/models/${model}:streamGenerateContent?alt=sse&key=${encodeURIComponent(state.ai.key)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, generationConfig: gen }),
+      signal: ctrl.signal,
+    });
+    log.status = res.status;
+    if (!res.ok) { done(); return { res }; }
+    bump();
+    const handle = (line) => {
+      if (!line.startsWith('data:')) return;
+      const raw = line.slice(5).trim();
+      if (!raw || raw === '[DONE]') return;
+      log.events++;
+      try {
+        const d = JSON.parse(raw);
+        const cand = (d.candidates || [])[0];
+        (cand && cand.content && cand.content.parts || []).forEach((pt) => { if (pt.text && !pt.thought) text += pt.text; });
+        if (cand && cand.finishReason) finish = cand.finishReason;
+        if (d.promptFeedback && d.promptFeedback.blockReason) blocked = d.promptFeedback.blockReason;
+      } catch {}
+    };
+    if (res.body && res.body.getReader) {
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      for (;;) {
+        const { value, done: end } = await reader.read();
+        if (end) break;
+        log.bytes += value.length;
+        bump();
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split(/\r?\n/);
+        buf = lines.pop();
+        lines.forEach(handle);
+      }
+      buf += dec.decode();
+    } else {
+      buf = await res.text();
+      log.bytes = buf.length;
     }
-    buf += dec.decode();
-  } else {
-    buf = await res.text();
+    buf.split(/\r?\n/).forEach(handle);
+    log.finish = finish || '-';
+    log.chars = text.length;
+    done();
+    return { text, blocked, finish };
+  } catch (err) {
+    if (ctrl.signal.aborted) {
+      log.error = why || 'cancelled';
+      done();
+      const e = new Error(why ? `Gemini took too long (${why}, model ${model}).` : 'Cancelled.');
+      e.timeout = !!why; e.cancelled = !why;
+      throw e;
+    }
+    log.error = err.message || 'network error';
+    done();
+    throw err;
   }
-  buf.split(/\r?\n/).forEach(handle);
-  return { text, blocked };
 }
 
 // Sends one request; walks through available models if one isn't usable on the free tier.
@@ -119,6 +167,13 @@ async function gemini({ system, contents, json = true }) {
       try {
         out = await streamOnce(model, payload, useThinking);
       } catch (err) {
+        if (err.cancelled) throw err;
+        if (err.timeout) {
+          lastErr = err.message;
+          // Try once more without any extra settings, then give up.
+          if (attempt < 2) { useThinking = false; continue; }
+          throw new Error(`${err.message} Please try again in a moment.`);
+        }
         const secs = Math.round((Date.now() - t0) / 1000);
         lastErr = `Couldn't reach Gemini (${err.message || 'network error'} after ${secs}s, model ${model}). ` +
           (secs >= 50 ? 'The answer took too long.' : 'Check your connection, or turn off any VPN / content blocker.');
@@ -134,7 +189,7 @@ async function gemini({ system, contents, json = true }) {
       }
       if (!out.text) {
         if (out.blocked) throw new Error(`Gemini declined this request (${out.blocked}).`);
-        lastErr = 'Gemini returned an empty answer. Try again.';
+        lastErr = `Gemini returned an empty answer${out.finish ? ` (${out.finish})` : ''}. Try again.`;
         if (attempt < 2) continue;
         throw new Error(lastErr);
       }
@@ -310,6 +365,15 @@ function undoResult(r) {
 }
 
 // ---------- Conversation ----------
+function thinkingHTML() {
+  return `<div class="msg bot thinking-row"><span class="typing"><span></span><span></span><span></span></span> <span class="muted small busy-secs">${busySince ? Math.floor((Date.now() - busySince) / 1000) + 's' : ''}</span> <button class="btn-ghost btn-sm" data-action="ai-cancel">Cancel</button></div>`;
+}
+setInterval(() => {
+  if (!coachBusy) return;
+  document.querySelectorAll('.busy-secs').forEach((el) => { el.textContent = Math.floor((Date.now() - busySince) / 1000) + 's'; });
+}, 1000);
+ACTIONS['ai-cancel'] = () => { if (currentAbort) currentAbort.abort(); };
+
 async function askCoach(text, photoBlob, origin = 'coach', audioBlob = null) {
   text = (text || '').trim();
   if (!text && !photoBlob && !audioBlob) return;
@@ -321,6 +385,7 @@ async function askCoach(text, photoBlob, origin = 'coach', audioBlob = null) {
   const userMsg = { id: uid(), role: 'user', text: audioBlob ? `🎤 ${text || 'Voice message'}` : text, photoId, voice: !!audioBlob, origin, ts: new Date().toISOString() };
   state.chat.push(userMsg);
   coachBusy = true;
+  busySince = Date.now();
   save(); render();
 
   try {
@@ -341,7 +406,7 @@ async function askCoach(text, photoBlob, origin = 'coach', audioBlob = null) {
     if (results.length) toast(`✅ Logged ${results.length} item${results.length > 1 ? 's' : ''}`);
     if (audioBlob || state.settings.speakReplies) speak(out.reply);
   } catch (err) {
-    state.chat.push({ id: uid(), role: 'model', text: `⚠️ ${err.message}`, error: true, origin, ts: new Date().toISOString() });
+    state.chat.push({ id: uid(), role: 'model', text: err.cancelled ? '⏹️ Cancelled.' : `⚠️ ${err.message}`, error: !err.cancelled, origin, ts: new Date().toISOString() });
   } finally {
     coachBusy = false;
     if (state.chat.length > 300) state.chat = state.chat.slice(-300);
@@ -644,7 +709,7 @@ VIEWS.coach = () => {
           <p class="muted small">📷 Send a photo of your meal, a machine, or your workout screen.<br>🎤 Tap the mic, speak, then tap it again to send — I'll answer out loud.</p>
         </div>`}
       ${msgs.map(chatMessageHTML).join('')}
-      ${coachBusy ? '<div class="msg bot typing"><span></span><span></span><span></span></div>' : ''}
+      ${coachBusy ? thinkingHTML() : ''}
       <div class="center">
         <button class="btn-ghost btn-sm" data-action="toggle-speak">${state.settings.speakReplies ? '🔊 Reading all replies aloud' : '🔇 Read replies to typed messages: off'}</button>
         ${msgs.length ? '<button class="btn-ghost btn-sm" data-action="clear-chat">Clear conversation</button>' : ''}
@@ -684,6 +749,7 @@ function aiSettingsCard() {
       <p class="muted small">Chosen automatically. If you hit limits, the app tries the next model on its own.</p>
       <button class="btn-primary btn-block" data-action="ai-selftest" ${selfTest && selfTest.running ? 'disabled' : ''}>🧪 ${selfTest && selfTest.running ? 'Testing…' : 'Run AI self-test'}</button>
       ${selfTestHTML()}
+      ${aiLog.length ? `<details><summary class="muted small">Recent AI requests (${aiLog.length})</summary><div class="small muted" style="font-family:ui-monospace,monospace;font-size:11px;line-height:1.5">${aiLog.map((l) => esc(`${l.at} ${l.model} status=${l.status} ${l.ms}ms bytes=${l.bytes} events=${l.events}${l.chars != null ? ` chars=${l.chars}` : ''}${l.finish ? ` finish=${l.finish}` : ''} thinking=${l.thinking}${l.error ? ` ERROR=${l.error}` : ''}`)).join('<br>')}</div><button class="btn-sm btn-block" data-action="ai-log-copy" style="margin-top:6px">📋 Copy request log</button></details>` : ''}
       <p class="muted small">The self-test makes ~5 real Gemini calls (uses a little of your free quota) and asks for the microphone. It logs nothing.</p>
       <button class="btn-danger btn-block" data-action="ai-remove-key">Remove API key</button>
     </div>`;
@@ -709,7 +775,7 @@ function coachTipCard() {
 // Latest coach reply from a given screen (shown inline under that screen's composer).
 function recentReplyHTML(origin) {
   const last = [...state.chat].reverse().find((m) => m.origin === origin);
-  if (coachBusy && last && last.role === 'user') return '<div class="msg bot typing"><span></span><span></span><span></span></div>';
+  if (coachBusy && last && last.role === 'user') return thinkingHTML();
   if (!last || last.role !== 'model' || Date.now() - new Date(last.ts) > 15 * 60e3) return '';
   return chatMessageHTML(last);
 }
@@ -808,9 +874,14 @@ async function runSelfTest() {
 }
 
 ACTIONS['ai-selftest'] = () => runSelfTest();
+ACTIONS['ai-log-copy'] = async () => {
+  const text = `FitTrack v${APP_VERSION} AI request log\n${navigator.userAgent}\n` + aiLog.map((l) => JSON.stringify(l)).join('\n');
+  try { await navigator.clipboard.writeText(text); toast('Log copied — paste it to Claude'); } catch { prompt('Copy this log:', text); }
+};
 ACTIONS['ai-selftest-copy'] = async () => {
   const text = `FitTrack v${APP_VERSION} AI self-test, ${selfTest.at}\n${navigator.userAgent}\nstandalone: ${!!navigator.standalone}\n` +
-    selfTest.steps.map((s) => `${s.ok ? 'PASS' : s.ok === false ? 'FAIL' : '...'} ${s.name}: ${s.detail}`).join('\n');
+    selfTest.steps.map((s) => `${s.ok ? 'PASS' : s.ok === false ? 'FAIL' : '...'} ${s.name}: ${s.detail}`).join('\n') +
+    '\n--- requests ---\n' + aiLog.map((l) => JSON.stringify(l)).join('\n');
   try { await navigator.clipboard.writeText(text); toast('Results copied — paste them to Claude'); } catch { prompt('Copy these results:', text); }
 };
 

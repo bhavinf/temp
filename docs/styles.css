@@ -205,3 +205,5 @@ body.kb-open .chat-dock { bottom: 0; padding-bottom: 8px; }
 .rec-status a { color: var(--muted); text-decoration: underline; }
 .rec-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); animation: pulse 1s infinite; vertical-align: middle; }
 .speak-btn { background: none; padding: 0 2px; font-size: 13px; opacity: .6; vertical-align: baseline; }
+.thinking-row { display: flex; align-items: center; gap: 8px; }
+.thinking-row .btn-ghost { padding: 2px 6px; margin-left: auto; }

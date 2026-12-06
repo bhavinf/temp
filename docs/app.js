@@ -1255,7 +1255,7 @@ window.addEventListener('DOMContentLoaded', () => {
   handleDeepLink();
 });
 $('#settings-btn').addEventListener('click', () => go('settings'));
-const APP_VERSION = '2.4';
+const APP_VERSION = '2.5';
 if ('serviceWorker' in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
   let reloaded = false;
