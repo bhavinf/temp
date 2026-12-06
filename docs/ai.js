@@ -254,13 +254,14 @@ function coachContext() {
   const weights = [...state.weights].sort((a, b) => a.date.localeCompare(b.date)).slice(-14);
   return {
     now: `${new Date().toLocaleString()} (${new Date().toLocaleDateString(undefined, { weekday: 'long' })})`,
-    profile: (() => { const t = bodyTargets(); return { name: s.name || undefined, goal: s.goal, sex: s.sex || undefined, age: s.age || undefined, height_cm: s.heightCm || undefined, latest_weight_kg: t ? Math.round(t.kg * 10) / 10 : undefined, bmi: t ? t.bmi : undefined, activity_level: s.activity, resting_burn_kcal: t ? t.bmr : undefined, maintenance_kcal: t ? t.maintenance : undefined, daily_calorie_target: s.calorieTarget, daily_protein_target_g: s.proteinTarget, targets_auto_calculated: !!(s.autoTargets && t), workouts_per_week_goal: s.workoutsPerWeek, weight_unit: s.unit, meal_times: s.mealTimes }; })(),
+    profile: (() => { const t = bodyTargets(); return { name: s.name || undefined, goal: s.goal, sex: s.sex || undefined, age: s.age || undefined, height_cm: s.heightCm || undefined, latest_weight_kg: t ? Math.round(t.kg * 10) / 10 : undefined, bmi: t ? t.bmi : undefined, activity_level: s.activity, resting_burn_kcal: t ? t.bmr : undefined, maintenance_kcal: t ? t.maintenance : undefined, maintenance_source: t ? (t.watch ? `Apple Watch avg ${t.watch.avg} active kcal/day` : 'activity level estimate') : undefined, daily_calorie_target: s.calorieTarget, daily_protein_target_g: s.proteinTarget, targets_auto_calculated: !!(s.autoTargets && t), workouts_per_week_goal: s.workoutsPerWeek, weight_unit: s.unit, meal_times: s.mealTimes }; })(),
     workout_in_progress: aw ? { workout_id: aw.id, started: fmtTime(aw.start), exercises: aw.exercises.map((e) => `${e.name} [${e.group}]: ${summarizeSets(e.sets, e.group)}`) } : null,
     workouts_last_3_weeks: recentWorkouts,
     workouts_this_week: done.filter((w) => new Date(w.start) >= startOfWeek()).length,
     food_last_7_days: mealsByDay,
     today_totals: (() => { const t = totals(mealsOn(today)); return { kcal: Math.round(t.kcal), protein: Math.round(t.protein) }; })(),
     body_weight_recent: weights,
+    apple_watch_last_7_days: healthContext(),
     known_exercises: allExercises().map((e) => e.name).join(', '),
   };
 }

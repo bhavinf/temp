@@ -23,6 +23,7 @@ const DEFAULT_STATE = {
     heightUnit: 'ftin', // cm | ftin
     activity: 'moderate',
     autoTargets: true,
+    useWatchActivity: true,
     mealTimes: { breakfast: '08:30', lunch: '13:00', dinner: '19:30' },
   },
   workouts: [],       // {id, start, end, notes, exercises:[{name, group, sets:[{reps, weight}]}]}
@@ -33,6 +34,8 @@ const DEFAULT_STATE = {
   chat: [],           // {id, role:'user'|'model', text, photoId, actions, origin, ts}
   ai: { key: '', model: '', models: [] },
   coachTip: null,     // {date, text}
+  health: {},         // {'YYYY-MM-DD': {steps, active, exercise, rhr, syncedAt}} from Apple Health
+  healthPendingAt: null,
 };
 
 let state = load();
@@ -85,12 +88,14 @@ function bodyTargets() {
   if (!kg || !cm || !age || !['male', 'female'].includes(s.sex)) return null;
   const bmr = 10 * kg + 6.25 * cm - 5 * age + (s.sex === 'male' ? 5 : -161);
   const factor = (ACTIVITY[s.activity] || ACTIVITY.moderate)[0];
-  const maintenance = bmr * factor;
+  const watch = typeof healthActivity === 'function' ? healthActivity() : null;
+  // With Apple Watch data: resting burn + ~10% for digesting food + real average active calories.
+  const maintenance = watch ? bmr * 1.1 + watch.avg : bmr * factor;
   const floor = s.sex === 'male' ? 1500 : 1200;
   const kcal = Math.max(floor, Math.round((maintenance + (GOAL_KCAL[s.goal] || 0)) / 10) * 10);
   const protein = Math.round((kg * (GOAL_PROTEIN[s.goal] || 1.6)) / 5) * 5;
   const bmi = kg / Math.pow(cm / 100, 2);
-  return { bmr: Math.round(bmr), maintenance: Math.round(maintenance / 10) * 10, kcal, protein, bmi: Math.round(bmi * 10) / 10, kg };
+  return { bmr: Math.round(bmr), maintenance: Math.round(maintenance / 10) * 10, kcal, protein, bmi: Math.round(bmi * 10) / 10, kg, watch };
 }
 
 function syncTargets() {
@@ -449,6 +454,8 @@ const VIEWS = {
         </div>
       </div>
 
+      ${healthTodayCard()}
+
       ${coachTipCard()}
 
       <div class="card">
@@ -563,6 +570,8 @@ const VIEWS = {
         ${ws.length ? `<details><summary class="muted small">All entries</summary>${[...ws].reverse().map((w) => `<div class="list-item"><span class="grow">${fmtDate(parseKey(w.date))}</span><b>${w.value} ${u}</b><button class="x" data-action="del-weight" data-arg="${w.date}">✕</button></div>`).join('')}</details>` : ''}
       </div>
 
+      ${healthProgressCards()}
+
       <div class="card"><h2>Workouts per week</h2>${barChart(weeks.map((w) => ({ label: w.label, value: w.n })), state.settings.workoutsPerWeek)}</div>
 
       <div class="card"><h2>Calories, last 7 days</h2>${barChart(days.map((d) => ({ label: fmtDate(parseKey(d.k), { weekday: 'narrow' }), value: Math.round(d.kcal) })), state.settings.calorieTarget)}
@@ -590,6 +599,7 @@ const VIEWS = {
     const mt = s.mealTimes;
     return `
       ${aiSettingsCard()}
+      ${healthSettingsCard()}
       <div class="card">
         <h2>Profile & goals</h2>
         <label>Your name</label><input data-setting="name" value="${esc(s.name)}" placeholder="Optional">
@@ -609,7 +619,7 @@ const VIEWS = {
           <div><label>Body weight (${s.unit})</label><input data-profile-weight type="number" inputmode="decimal" step="0.1" value="${(() => { const w = [...state.weights].sort((a, b) => a.date.localeCompare(b.date)).pop(); return w ? w.value : ''; })()}"></div>
           <div><label>Weight unit</label><select data-setting="unit"><option ${s.unit === 'kg' ? 'selected' : ''}>kg</option><option ${s.unit === 'lb' ? 'selected' : ''}>lb</option></select></div>
         </div>
-        <label>Activity level</label>
+        <label>Activity level${bodyTargets() && bodyTargets().watch ? ' (not used: your Apple Watch data is used instead)' : ''}</label>
         <select data-setting="activity">${Object.entries(ACTIVITY).map(([k, [, l]]) => `<option value="${k}" ${s.activity === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
         ${(() => {
           const t = bodyTargets();
@@ -618,7 +628,7 @@ const VIEWS = {
           return `<div class="card" style="background:var(--card2);margin:12px 0 4px">
             <div class="small" style="line-height:1.6">
               BMI <b>${t.bmi}</b> · Resting burn <b>${t.bmr}</b> kcal<br>
-              Maintenance (with activity) <b>${t.maintenance}</b> kcal<br>
+              ${t.watch ? `Maintenance (resting burn + Apple Watch avg ${t.watch.avg} active kcal) <b>${t.maintenance}</b> kcal<br>` : `Maintenance (with activity) <b>${t.maintenance}</b> kcal<br>`}
               Your target: <b>${t.kcal} kcal</b> (${goalTxt})<br>
               Protein: <b>${t.protein} g</b> (${GOAL_PROTEIN[s.goal]} g per kg)
             </div>
@@ -1361,7 +1371,7 @@ window.addEventListener('DOMContentLoaded', () => {
   handleDeepLink();
 });
 $('#settings-btn').addEventListener('click', () => go('settings'));
-const APP_VERSION = '2.503';
+const APP_VERSION = '2.504';
 if ('serviceWorker' in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
   let reloaded = false;
