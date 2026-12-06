@@ -63,7 +63,7 @@ function logAI(entry) {
 let currentAbort = null;
 let busySince = 0;
 
-const FIRST_BYTE_MS = 45000; // no answer at all
+const FIRST_BYTE_MS = 30000; // no answer at all
 const IDLE_MS = 30000;       // answer started, then stalled
 const TOTAL_MS = 100000;     // hard limit
 
@@ -143,6 +143,16 @@ async function streamOnce(model, payload, useThinking) {
 }
 
 // Sends one request; walks through available models if one isn't usable on the free tier.
+// Models that were overloaded or too slow are skipped for a while.
+function coolDown(model, minutes) {
+  state.ai.cooldown = { ...(state.ai.cooldown || {}), [model]: Date.now() + minutes * 60e3 };
+  save();
+}
+function isCooling(model) {
+  return ((state.ai.cooldown || {})[model] || 0) > Date.now();
+}
+
+// Sends one request. If a model is busy, slow or unavailable, moves on to the next one.
 async function gemini({ system, contents, json = true }) {
   if (!hasAI()) throw new Error('Add your free Gemini API key in Settings first.');
   const ai = state.ai;
@@ -152,14 +162,19 @@ async function gemini({ system, contents, json = true }) {
     save();
   }
   if (!navigator.onLine) throw new Error('Your phone is offline. Connect to the internet and try again.');
-  const order = [ai.model, ...ai.models.filter((m) => m !== ai.model)].filter(Boolean).slice(0, 4);
+  const all = [ai.model, ...ai.models.filter((m) => m !== ai.model)].filter(Boolean);
+  const fresh = all.filter((m) => !isCooling(m));
+  const order = (fresh.length ? fresh : all).slice(0, 5);
   const payload = {
     systemInstruction: { parts: [{ text: system }] },
     contents,
     generationConfig: json ? { responseMimeType: 'application/json' } : {},
   };
-  let lastErr;
+  const tried = [];
+  let lastErr = '';
+  let offlineLike = 0;
   for (const model of order) {
+    tried.push(model);
     let useThinking = true;
     for (let attempt = 1; attempt <= 3; attempt++) {
       const t0 = Date.now();
@@ -168,38 +183,40 @@ async function gemini({ system, contents, json = true }) {
         out = await streamOnce(model, payload, useThinking);
       } catch (err) {
         if (err.cancelled) throw err;
-        if (err.timeout) {
-          lastErr = err.message;
-          // Try once more without any extra settings, then give up.
-          if (attempt < 2) { useThinking = false; continue; }
-          throw new Error(`${err.message} Please try again in a moment.`);
-        }
+        if (err.timeout) { lastErr = err.message; coolDown(model, 20); break; } // too slow: next model
         const secs = Math.round((Date.now() - t0) / 1000);
-        lastErr = `Couldn't reach Gemini (${err.message || 'network error'} after ${secs}s, model ${model}). ` +
-          (secs >= 50 ? 'The answer took too long.' : 'Check your connection, or turn off any VPN / content blocker.');
-        if (attempt < 2) { await new Promise((r) => setTimeout(r, 800)); continue; }
-        throw new Error(lastErr);
+        lastErr = `Couldn't reach Gemini (${err.message || 'network error'} after ${secs}s, model ${model}).`;
+        if (secs < 10 && attempt === 1) { await new Promise((r) => setTimeout(r, 800)); continue; }
+        if (secs < 10) offlineLike++;
+        coolDown(model, 10);
+        break;
       }
       if (out.res) {
+        const status = out.res.status;
         const msg = await apiError(out.res);
-        // A model that doesn't accept the speed setting: retry without it.
-        if (out.res.status === 400 && useThinking && /thinking/i.test(msg)) { useThinking = false; continue; }
+        // A model that doesn't accept the speed setting: retry it without.
+        if (status === 400 && useThinking && /thinking/i.test(msg)) { useThinking = false; continue; }
         lastErr = msg;
-        break;
+        if (status === 400 && /api key/i.test(msg)) throw new Error(msg); // bad key: no point trying others
+        const busy = [429, 500, 502, 503, 504].includes(status) || /high demand|overloaded|unavailable|try again later|resource.?exhausted/i.test(msg);
+        const unusable = [403, 404].includes(status) || /quota|limit|not found|not allowed|billing|free|unsupported|not supported/i.test(msg);
+        if (busy || unusable) { coolDown(model, status === 429 ? 5 : busy ? 15 : 24 * 60); break; }
+        throw new Error(msg);
       }
       if (!out.text) {
         if (out.blocked) throw new Error(`Gemini declined this request (${out.blocked}).`);
-        lastErr = `Gemini returned an empty answer${out.finish ? ` (${out.finish})` : ''}. Try again.`;
+        lastErr = `Gemini returned an empty answer${out.finish ? ` (${out.finish})` : ''}.`;
         if (attempt < 2) continue;
-        throw new Error(lastErr);
+        break;
       }
-      if (model !== ai.model) { ai.model = model; save(); }
+      if (model !== ai.model) { ai.model = model; }
+      if (ai.cooldown) delete ai.cooldown[model];
+      save();
       return out.text;
     }
-    // Move on to the next model only for "not available / no free quota" style errors.
-    if (!/limit|quota|not found|not allowed|billing|free|unsupported|not supported/i.test(lastErr || '')) break;
   }
-  throw new Error(lastErr);
+  if (offlineLike >= tried.length) throw new Error(`${lastErr} Check your internet connection, or turn off any VPN / content blocker.`);
+  throw new Error(`Gemini is busy right now — tried ${tried.length} model${tried.length > 1 ? 's' : ''} (${tried.join(', ')}). Please try again in a few minutes. Last error: ${lastErr}`);
 }
 
 function parseJSON(text) {
@@ -680,7 +697,7 @@ ACTIONS['ai-remove-key'] = () => {
 };
 
 document.addEventListener('change', (e) => {
-  if (e.target.id === 'ai-model') { state.ai.model = e.target.value; save(); toast('Model saved'); }
+  if (e.target.id === 'ai-model') { state.ai.model = e.target.value; if (state.ai.cooldown) delete state.ai.cooldown[e.target.value]; save(); toast('Model saved'); }
 });
 
 // ---------- Views ----------
@@ -745,7 +762,7 @@ function aiSettingsCard() {
       <h2>✨ AI coach</h2>
       <p class="muted small" style="margin-top:0">Connected to Google Gemini (free tier).</p>
       <label>Model</label>
-      <select id="ai-model">${ai.models.map((m) => `<option ${m === ai.model ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+      <select id="ai-model">${ai.models.map((m) => `<option value="${esc(m)}" ${m === ai.model ? 'selected' : ''}>${esc(m)}${isCooling(m) ? ' (busy — skipped for now)' : ''}</option>`).join('')}</select>
       <p class="muted small">Chosen automatically. If you hit limits, the app tries the next model on its own.</p>
       <button class="btn-primary btn-block" data-action="ai-selftest" ${selfTest && selfTest.running ? 'disabled' : ''}>🧪 ${selfTest && selfTest.running ? 'Testing…' : 'Run AI self-test'}</button>
       ${selfTestHTML()}
