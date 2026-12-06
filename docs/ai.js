@@ -239,6 +239,7 @@ function coachContext() {
   const done = finishedWorkouts();
   const since = addDays(new Date(), -21);
   const recentWorkouts = done.filter((w) => new Date(w.start) >= since).slice(0, 12).map((w) => ({
+    workout_id: w.id,
     date: dateKey(new Date(w.start)),
     minutes: durationMin(w),
     exercises: w.exercises.map((e) => `${e.name} [${e.group}]: ${summarizeSets(e.sets, e.group)}`),
@@ -248,13 +249,13 @@ function coachContext() {
     const k = dateKey(addDays(new Date(), -i));
     const ms = mealsOn(k);
     const t = totals(ms);
-    return { date: k, kcal: Math.round(t.kcal), protein: Math.round(t.protein), meals: ms.map((m) => `${m.type} ${m.time}: ${m.text || '(photo)'}${m.kcal ? ` ~${m.kcal} kcal` : ''}${m.protein ? ` ${m.protein} g protein` : ''}`) };
+    return { date: k, kcal: Math.round(t.kcal), protein: Math.round(t.protein), meals: ms.map((m) => `[id:${m.id}] ${m.type} ${m.time}: ${m.text || '(photo)'}${m.kcal ? ` ~${m.kcal} kcal` : ''}${m.protein ? ` ${m.protein} g protein` : ''}`) };
   }).filter((d) => d.meals.length);
   const weights = [...state.weights].sort((a, b) => a.date.localeCompare(b.date)).slice(-14);
   return {
     now: `${new Date().toLocaleString()} (${new Date().toLocaleDateString(undefined, { weekday: 'long' })})`,
     profile: { name: s.name || undefined, goal: s.goal, daily_calorie_target: s.calorieTarget, daily_protein_target_g: s.proteinTarget, workouts_per_week_goal: s.workoutsPerWeek, weight_unit: s.unit, meal_times: s.mealTimes },
-    workout_in_progress: aw ? { started: fmtTime(aw.start), exercises: aw.exercises.map((e) => `${e.name} [${e.group}]: ${summarizeSets(e.sets, e.group)}`) } : null,
+    workout_in_progress: aw ? { workout_id: aw.id, started: fmtTime(aw.start), exercises: aw.exercises.map((e) => `${e.name} [${e.group}]: ${summarizeSets(e.sets, e.group)}`) } : null,
     workouts_last_3_weeks: recentWorkouts,
     workouts_this_week: done.filter((w) => new Date(w.start) >= startOfWeek()).length,
     food_last_7_days: mealsByDay,
@@ -280,9 +281,18 @@ Available actions:
     Log food the user says they ate or shows in a photo. Estimate kcal and protein (grams) realistically from the description/photo and portion size. Choose the meal from what they say, otherwise from the time of day and their meal times.
 - {"type":"log_weight","value":78.4}  Log body weight in the user's unit.
 - {"type":"finish_workout"}  Only when the user says they are done with the workout in progress.
+- {"type":"update_meal","id":"<meal id>","meal":"breakfast|lunch|dinner|snack","description":"...","kcal":300,"protein":12}
+    Change a meal that is ALREADY logged (include only the fields that change; re-estimate kcal/protein when the food or amount changes).
+- {"type":"delete_meal","id":"<meal id>"}  Remove a logged meal (e.g. a duplicate, or the user says it's wrong).
+- {"type":"update_exercise","workout_id":"<workout id>","exercise":"Current Exercise Name","new_name":"optional","sets":[{"reps":10,"weight":40}]}
+    Fix an exercise that is ALREADY logged. "sets" replaces ALL of that exercise's sets in that workout.
+- {"type":"delete_exercise","workout_id":"<workout id>","exercise":"Exercise Name"}  Remove an exercise from a workout.
 
 Rules:
 - Only log things the user reports doing/eating (past or now). Never log plans, questions or hypotheticals.
+- Every logged meal and workout in the data has an id. When the user corrects, clarifies, adds detail to, changes or removes something they ALREADY logged ("actually…", "I meant…", "for the toast I mentioned…", "it was only 1 slice"), use update_meal / update_exercise / delete_meal / delete_exercise with that id. NEVER log it again as a new item. If it's unclear which entry they mean, ask.
+- If you see an obvious duplicate entry the user didn't intend, offer to remove it (or remove it if they ask).
+- Your reply must only claim changes you actually make through actions in this same answer.
 - If something essential is missing (e.g. number of reps for sets), ask a brief question in "reply" and do not log that item yet. If only the weight is missing, log with weight 0 and mention they can tell you the weight.
 - "2 sets of 10 at 40" means two sets of 10 reps at 40. "3x8 @ 60" means three sets of 8 reps at 60.
 - When you log something, confirm it briefly in "reply" (the app also shows what was logged) and add one useful coaching tip when relevant (e.g. progressive overload vs. last time, protein left for the day).
@@ -301,10 +311,17 @@ function canonicalExercise(name, group) {
   return e;
 }
 
-function applyActions(actions, photoId) {
+const CORRECTION_WORDS = /\b(clarif\w*|actually|correct\w*|update|instead|i meant|meant|change|fix|edit|already|mentioned|earlier|previous)\b/i;
+
+function findWorkout(id) { return state.workouts.find((w) => w.id === id); }
+function findExercise(w, name) { return w && w.exercises.find((e) => e.name.toLowerCase() === String(name || '').trim().toLowerCase()); }
+
+function applyActions(actions, photoId, userText = '') {
   const results = [];
   let photoUsed = false;
-  for (const a of Array.isArray(actions) ? actions : []) {
+  actions = Array.isArray(actions) ? [...actions] : [];
+  for (let i = 0; i < actions.length; i++) {
+    const a = actions[i] || {};
     try {
       if (a.type === 'log_sets' && a.exercise && Array.isArray(a.sets) && a.sets.length) {
         const ex = canonicalExercise(a.exercise, a.muscle_group);
@@ -330,6 +347,12 @@ function applyActions(actions, photoId) {
         results.push({ kind: 'sets', label: `${ex.name}: ${summarizeSets(sets, ex.group)}`, undo: { workoutId: w.id, name: e.name, n: sets.length, createdWorkout, createdExercise } });
       } else if (a.type === 'log_meal' && (a.description || photoId)) {
         const type = MEAL_TYPES.includes(a.meal) ? a.meal : guessMealType();
+        // Safety net: a "clarification" of a meal already logged today updates it instead of duplicating it.
+        const existing = CORRECTION_WORDS.test(userText) && mealsOn(dateKey()).filter((m) => m.type === type).sort((x, y) => x.time.localeCompare(y.time)).pop();
+        if (existing) {
+          actions.push({ type: 'update_meal', id: existing.id, description: a.description, kcal: a.kcal, protein: a.protein });
+          continue;
+        }
         const m = { id: uid(), date: dateKey(), time: nowTime(), type, text: String(a.description || 'Meal').slice(0, 140), kcal: Math.round(num(a.kcal)) || '', protein: Math.round(num(a.protein)) || '', photoId: null };
         if (photoId && !photoUsed) { m.photoId = photoId; photoUsed = true; }
         state.meals.push(m);
@@ -340,6 +363,42 @@ function applyActions(actions, photoId) {
         state.weights = state.weights.filter((x) => x.date !== date);
         state.weights.push({ date, value: round1(num(a.value)) });
         results.push({ kind: 'weight', label: `Body weight: ${round1(num(a.value))} ${state.settings.unit}`, undo: { date, prev: prev ? prev.value : null } });
+      } else if (a.type === 'update_meal') {
+        const m = state.meals.find((x) => x.id === a.id);
+        if (!m) continue;
+        const before = { ...m };
+        if (MEAL_TYPES.includes(a.meal)) m.type = a.meal;
+        if (a.description) m.text = String(a.description).slice(0, 140);
+        if (a.kcal != null && a.kcal !== '') m.kcal = Math.round(num(a.kcal)) || '';
+        if (a.protein != null && a.protein !== '') m.protein = Math.round(num(a.protein)) || '';
+        if (a.time && /^\d{1,2}:\d{2}$/.test(a.time)) m.time = a.time.padStart(5, '0');
+        if (photoId && !photoUsed && !m.photoId) { m.photoId = photoId; photoUsed = true; }
+        results.push({ kind: 'meal-edit', label: `Updated ${m.type}: ${m.text}${m.kcal ? ` · ${m.kcal} kcal` : ''}${m.protein ? ` · ${m.protein} g protein` : ''}`, undo: { before } });
+      } else if (a.type === 'delete_meal') {
+        const m = state.meals.find((x) => x.id === a.id);
+        if (!m) continue;
+        state.meals = state.meals.filter((x) => x !== m);
+        results.push({ kind: 'meal-delete', label: `Removed ${m.type}: ${m.text || 'meal'}`, undo: { before: { ...m } } });
+      } else if (a.type === 'update_exercise' || a.type === 'delete_exercise') {
+        const w = findWorkout(a.workout_id) || activeWorkout();
+        const e = findExercise(w, a.exercise);
+        if (!e) continue;
+        const idx = w.exercises.indexOf(e);
+        const before = JSON.parse(JSON.stringify(e));
+        if (a.type === 'delete_exercise') {
+          w.exercises.splice(idx, 1);
+          results.push({ kind: 'ex-edit', label: `Removed ${e.name} from ${fmtDate(w.start)}`, undo: { workoutId: w.id, idx, before } });
+        } else {
+          if (a.new_name && String(a.new_name).trim()) {
+            const ex = canonicalExercise(a.new_name, e.group);
+            e.name = ex.name; e.group = ex.group;
+          }
+          if (Array.isArray(a.sets)) {
+            const sets = a.sets.map((x) => ({ reps: num(x.reps), weight: num(x.weight) })).filter((x) => x.reps > 0);
+            if (sets.length) e.sets = sets;
+          }
+          results.push({ kind: 'ex-edit', label: `Updated ${e.name}: ${summarizeSets(e.sets, e.group)}`, undo: { workoutId: w.id, idx, before } });
+        }
       } else if (a.type === 'finish_workout' && activeWorkout()) {
         const w = activeWorkout();
         w.exercises = w.exercises.filter((e) => e.sets.length);
@@ -373,6 +432,15 @@ function undoResult(r) {
   } else if (r.kind === 'weight') {
     state.weights = state.weights.filter((x) => x.date !== u.date);
     if (u.prev != null) state.weights.push({ date: u.date, value: u.prev });
+  } else if (r.kind === 'meal-edit' || r.kind === 'meal-delete') {
+    state.meals = state.meals.filter((m) => m.id !== u.before.id);
+    state.meals.push(u.before);
+  } else if (r.kind === 'ex-edit') {
+    const w = findWorkout(u.workoutId);
+    if (w) {
+      if (r.label.startsWith('Removed')) w.exercises.splice(Math.min(u.idx, w.exercises.length), 0, u.before);
+      else if (u.idx < w.exercises.length) w.exercises[u.idx] = u.before;
+    }
   } else if (r.kind === 'finish') {
     const w = state.workouts.find((x) => x.id === u.workoutId);
     if (w && !state.activeWorkoutId) { w.end = null; state.activeWorkoutId = w.id; }
@@ -418,7 +486,7 @@ async function askCoach(text, photoBlob, origin = 'coach', audioBlob = null) {
     parts.push({ text: `My current data:\n${JSON.stringify(coachContext())}\n\nMy message${hint}: ${text || (audioBlob ? '(voice message)' : '(see photo)')}${voiceNote}` });
     const out = parseJSON(await gemini({ system: COACH_SYSTEM, contents: [...history, { role: 'user', parts }] }));
     if (audioBlob && out.heard) userMsg.text = `🎤 ${text ? text + ' — ' : ''}${String(out.heard).trim()}`;
-    const results = applyActions(out.actions, photoId);
+    const results = applyActions(out.actions, photoId, text);
     state.chat.push({ id: uid(), role: 'model', text: String(out.reply || (results.length ? 'Logged!' : '…')), actions: results, origin, ts: new Date().toISOString() });
     if (results.length) toast(`✅ Logged ${results.length} item${results.length > 1 ? 's' : ''}`);
     if (audioBlob || state.settings.speakReplies) speak(out.reply);
