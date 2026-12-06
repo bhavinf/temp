@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="FitTrack">
+  <title>FitTrack</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header id="topbar"><h1 id="title">Today</h1></header>
+  <main id="view"></main>
+
+  <nav id="tabs">
+    <button data-tab="today" class="active"><span>🏠</span>Today</button>
+    <button data-tab="workout"><span>🏋️</span>Workout</button>
+    <button data-tab="food"><span>🍽️</span>Food</button>
+    <button data-tab="progress"><span>📈</span>Progress</button>
+    <button data-tab="settings"><span>⚙️</span>Settings</button>
+  </nav>
+
+  <div id="sheet-backdrop" hidden></div>
+  <section id="sheet" hidden></section>
+  <div id="toast" hidden></div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
