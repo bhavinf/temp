@@ -201,3 +201,7 @@ body.on-coach main { padding-bottom: 0; }
 @keyframes blink { 50% { opacity: .2; } }
 body.kb-open #tabs { display: none; }
 body.kb-open .chat-dock { bottom: 0; padding-bottom: 8px; }
+.rec-status { font-size: 13px; color: var(--text); background: rgba(248,113,113,.15); border-radius: 10px; padding: 6px 10px; margin-bottom: 6px; }
+.rec-status a { color: var(--muted); text-decoration: underline; }
+.rec-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); animation: pulse 1s infinite; vertical-align: middle; }
+.speak-btn { background: none; padding: 0 2px; font-size: 13px; opacity: .6; vertical-align: baseline; }

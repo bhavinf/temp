@@ -134,7 +134,8 @@ const COACH_SYSTEM = `You are FitTrack Coach, a friendly, knowledgeable personal
 You can also LOG things into the app for the user by returning actions. Always answer with a single JSON object:
 {
   "reply": "what you say to the user (plain text; you may use **bold** and '- ' bullets)",
-  "actions": [ ... zero or more actions ... ]
+  "actions": [ ... zero or more actions ... ],
+  "heard": "only for voice messages: exact transcript of what the user said"
 }
 
 Available actions:
@@ -246,15 +247,15 @@ function undoResult(r) {
 }
 
 // ---------- Conversation ----------
-async function askCoach(text, photoBlob, origin = 'coach') {
+async function askCoach(text, photoBlob, origin = 'coach', audioBlob = null) {
   text = (text || '').trim();
-  if (!text && !photoBlob) return;
+  if (!text && !photoBlob && !audioBlob) return;
   if (!hasAI()) { toast('Add your free Gemini key in Settings first'); go('settings'); return; }
   if (coachBusy) return toast('Coach is still answering…');
 
   let photoId = null;
   if (photoBlob) { photoId = uid(); await photoDB.put(photoId, photoBlob); }
-  const userMsg = { id: uid(), role: 'user', text, photoId, origin, ts: new Date().toISOString() };
+  const userMsg = { id: uid(), role: 'user', text: audioBlob ? `🎤 ${text || 'Voice message'}` : text, photoId, voice: !!audioBlob, origin, ts: new Date().toISOString() };
   state.chat.push(userMsg);
   coachBusy = true;
   save(); render();
@@ -267,11 +268,15 @@ async function askCoach(text, photoBlob, origin = 'coach') {
     const parts = [];
     if (photoBlob) parts.push({ inlineData: { mimeType: 'image/jpeg', data: await blobToBase64(photoBlob) } });
     const hint = origin === 'workout' ? ' (sent from the workout screen — likely sets to log)' : origin === 'food' ? ' (sent from the food screen — likely a meal to log)' : '';
-    parts.push({ text: `My current data:\n${JSON.stringify(coachContext())}\n\nMy message${hint}: ${text || '(see photo)'}` });
+    if (audioBlob) parts.push({ inlineData: { mimeType: audioBlob.type.split(';')[0] || 'audio/wav', data: await blobToBase64(audioBlob) } });
+    const voiceNote = audioBlob ? '\n\nI sent you a VOICE MESSAGE (audio attached). Listen to it, put an exact transcript of what I said in a "heard" field of your JSON, and respond to it. Your reply will be read aloud, so keep it conversational and short.' : '';
+    parts.push({ text: `My current data:\n${JSON.stringify(coachContext())}\n\nMy message${hint}: ${text || (audioBlob ? '(voice message)' : '(see photo)')}${voiceNote}` });
     const out = parseJSON(await gemini({ system: COACH_SYSTEM, contents: [...history, { role: 'user', parts }] }));
+    if (audioBlob && out.heard) userMsg.text = `🎤 ${text ? text + ' — ' : ''}${String(out.heard).trim()}`;
     const results = applyActions(out.actions, photoId);
     state.chat.push({ id: uid(), role: 'model', text: String(out.reply || (results.length ? 'Logged!' : '…')), actions: results, origin, ts: new Date().toISOString() });
     if (results.length) toast(`✅ Logged ${results.length} item${results.length > 1 ? 's' : ''}`);
+    if (audioBlob || state.settings.speakReplies) speak(out.reply);
   } catch (err) {
     state.chat.push({ id: uid(), role: 'model', text: `⚠️ ${err.message}`, error: true, origin, ts: new Date().toISOString() });
   } finally {
@@ -364,35 +369,144 @@ ACTIONS['composer-send'] = (_, el) => {
   askCoach(text, photo, box.dataset.origin);
 };
 
-let recognition = null;
-ACTIONS.mic = (_, el) => {
-  const box = el.closest('.composer');
-  const ta = $('[data-composer-text]', box);
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (recognition) { recognition.stop(); return; }
-  if (!SR) { ta.focus(); toast('Tap the 🎤 on your iPhone keyboard to dictate'); return; }
-  try {
-    recognition = new SR();
-    recognition.lang = navigator.language || 'en-US';
-    recognition.interimResults = true;
-    recognition.continuous = false;
-    const base = ta.value ? ta.value.trim() + ' ' : '';
-    recognition.onresult = (ev) => {
-      ta.value = base + [...ev.results].map((r) => r[0].transcript).join('');
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-    };
-    recognition.onerror = (ev) => {
-      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') toast('Voice not available here — use the 🎤 on your keyboard');
-    };
-    recognition.onend = () => { recognition = null; el.classList.remove('recording'); };
-    recognition.start();
-    el.classList.add('recording');
-    toast('Listening… tap 🎤 again to stop');
-  } catch {
-    recognition = null;
-    ta.focus();
-    toast('Tap the 🎤 on your iPhone keyboard to dictate');
+// ---------- Voice: record audio and send it to Gemini (works in Home Screen apps) ----------
+let rec = null; // { mr, stream, chunks, started, box, origin, timer, cancelled }
+
+function speak(text) {
+  if (!('speechSynthesis' in window) || !text) return;
+  const plain = String(text).replace(/\*\*/g, '').replace(/^\s*[-*•]\s+/gm, '').replace(/[\u{1F300}-\u{1FAFF}☀-➿]/gu, '');
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(plain);
+  u.lang = navigator.language || 'en-US';
+  u.rate = 1.05;
+  speechSynthesis.speak(u);
+}
+
+// iOS only allows speech after a tap; speaking an empty phrase during the tap unlocks it.
+function unlockSpeech() {
+  if (!('speechSynthesis' in window)) return;
+  speechSynthesis.cancel();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(' '));
+}
+
+function pickMime() {
+  const opts = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'];
+  return opts.find((t) => window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
+}
+
+// Convert any recording to 16 kHz mono WAV, a format Gemini always accepts.
+async function toWav(blob) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AC();
+  const decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+  ctx.close && ctx.close();
+  const rate = 16000;
+  const off = new OfflineAudioContext(1, Math.ceil(decoded.duration * rate), rate);
+  const src = off.createBufferSource();
+  src.buffer = decoded;
+  src.connect(off.destination);
+  src.start();
+  const pcm = (await off.startRendering()).getChannelData(0);
+  const buf = new ArrayBuffer(44 + pcm.length * 2);
+  const v = new DataView(buf);
+  const w = (o, str) => [...str].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + pcm.length * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i++) {
+    const x = Math.max(-1, Math.min(1, pcm[i]));
+    v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
   }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+function recStatus(text) {
+  document.querySelectorAll('.rec-status').forEach((el) => el.remove());
+  if (!text || !rec) return;
+  const box = document.querySelector(`.composer[data-origin="${rec.origin}"]`);
+  if (!box) return;
+  const d = document.createElement('div');
+  d.className = 'rec-status';
+  d.innerHTML = text;
+  box.prepend(d);
+  const btn = $('[data-action=mic]', box);
+  if (btn) btn.classList.add('recording');
+}
+
+async function startRecording(box) {
+  if (!hasAI()) { toast('Connect the AI coach first (Coach tab)'); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+    $('[data-composer-text]', box).focus();
+    toast('Voice recording is not supported here — use the 🎤 on your keyboard');
+    return;
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    toast('Microphone blocked. Allow it when asked, or in iPhone Settings › Safari › Microphone.');
+    return;
+  }
+  const mime = pickMime();
+  const mr = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+  rec = { mr, stream, chunks: [], started: Date.now(), origin: box.dataset.origin, cancelled: false };
+  mr.ondataavailable = (e) => { if (e.data && e.data.size) rec.chunks.push(e.data); };
+  mr.onstop = finishRecording;
+  mr.start(250);
+  const tick = () => {
+    if (!rec) return;
+    const sec = Math.floor((Date.now() - rec.started) / 1000);
+    recStatus(`<span class="rec-dot"></span> Listening… ${Math.floor(sec / 60)}:${pad(sec % 60)} &nbsp;<b>tap 🎤 to send</b> · <a data-action="mic-cancel">cancel</a>`);
+    if (sec >= 90) stopRecording();
+  };
+  tick();
+  rec.timer = setInterval(tick, 500);
+}
+
+function stopRecording(cancel = false) {
+  if (!rec) return;
+  rec.cancelled = cancel;
+  clearInterval(rec.timer);
+  if (rec.mr.state !== 'inactive') rec.mr.stop(); else finishRecording();
+}
+
+async function finishRecording() {
+  const r = rec;
+  rec = null;
+  if (!r) return;
+  r.stream.getTracks().forEach((t) => t.stop());
+  recStatus('');
+  render();
+  if (r.cancelled) return;
+  if (Date.now() - r.started < 700 || !r.chunks.length) { toast('Too short — tap 🎤, speak, then tap 🎤 again'); return; }
+  const raw = new Blob(r.chunks, { type: (r.mr.mimeType || 'audio/mp4').split(';')[0] });
+  let audio;
+  try { audio = await toWav(raw); } catch { audio = raw; }
+  const box = document.querySelector(`.composer[data-origin="${r.origin}"]`);
+  const typed = box ? $('[data-composer-text]', box).value : '';
+  const photo = box ? composerPhotos.get(box) : null;
+  askCoach(typed, photo, r.origin, audio);
+}
+
+ACTIONS.mic = (_, el) => {
+  unlockSpeech();
+  if (rec) { stopRecording(false); return; }
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  startRecording(el.closest('.composer'));
+};
+ACTIONS['mic-cancel'] = () => { stopRecording(true); toast('Recording cancelled'); };
+
+ACTIONS['toggle-speak'] = () => {
+  state.settings.speakReplies = !state.settings.speakReplies;
+  if (state.settings.speakReplies) unlockSpeech(); else if ('speechSynthesis' in window) speechSynthesis.cancel();
+  save(); render();
+  toast(state.settings.speakReplies ? '🔊 Replies will be read aloud' : '🔇 Replies won\'t be read aloud (voice messages still get spoken replies)');
+};
+
+ACTIONS['speak-msg'] = (id) => {
+  const m = state.chat.find((x) => x.id === id);
+  if (m) speak(m.text);
 };
 
 ACTIONS['undo-ai'] = (arg) => {
@@ -447,7 +561,7 @@ function chatMessageHTML(m) {
     return `<div class="msg user">${m.photoId ? `<img class="msg-photo" data-photo="${m.photoId}" alt="">` : ''}${m.text ? `<div>${esc(m.text)}</div>` : ''}</div>`;
   }
   return `<div class="msg bot ${m.error ? 'error' : ''}">
-    <div>${fmtReply(m.text)}</div>
+    <div>${fmtReply(m.text)}${m.error ? '' : ` <button class="speak-btn" data-action="speak-msg" data-arg="${m.id}" aria-label="Read aloud">🔊</button>`}</div>
     ${(m.actions || []).map((r, i) => `<div class="logged ${r.undone ? 'undone' : ''}">${r.undone ? '↩︎' : '✅'} ${esc(r.label)}${r.undone ? ' <span class="muted small">(undone)</span>' : ` <button class="btn-ghost btn-sm" data-action="undo-ai" data-arg="${m.id}:${i}">Undo</button>`}</div>`).join('')}
   </div>`;
 }
@@ -464,11 +578,14 @@ VIEWS.coach = () => {
           <div class="chips" style="margin-top:8px">
             ${['I did 2 sets of dual axis incline press, 10 reps at 40 kg', 'Had 3 eggs and toast for breakfast', 'What should I train today?', 'How is my protein this week?', 'Plan a 45-minute push workout'].map((t) => `<button class="chip" data-action="coach-example" data-arg="${esc(t)}">${esc(t)}</button>`).join('')}
           </div>
-          <p class="muted small">📷 Send a photo of your meal, a machine, or your workout screen. 🎤 Or just talk.</p>
+          <p class="muted small">📷 Send a photo of your meal, a machine, or your workout screen.<br>🎤 Tap the mic, speak, then tap it again to send — I'll answer out loud.</p>
         </div>`}
       ${msgs.map(chatMessageHTML).join('')}
       ${coachBusy ? '<div class="msg bot typing"><span></span><span></span><span></span></div>' : ''}
-      ${msgs.length ? '<div class="center"><button class="btn-ghost btn-sm" data-action="clear-chat">Clear conversation</button></div>' : ''}
+      <div class="center">
+        <button class="btn-ghost btn-sm" data-action="toggle-speak">${state.settings.speakReplies ? '🔊 Reading all replies aloud' : '🔇 Read replies to typed messages: off'}</button>
+        ${msgs.length ? '<button class="btn-ghost btn-sm" data-action="clear-chat">Clear conversation</button>' : ''}
+      </div>
     </div>
     <div class="chat-dock">${composerHTML('coach', 'Message your coach…')}</div>`;
 };
