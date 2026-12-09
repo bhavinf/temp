@@ -27,7 +27,7 @@ const DEFAULT_STATE = {
     mealTimes: { breakfast: '08:30', lunch: '13:00', dinner: '19:30' },
   },
   workouts: [],       // {id, start, end, notes, exercises:[{name, group, sets:[{reps, weight}]}]}
-  meals: [],          // {id, date, time, type, text, kcal, protein, photoId}
+  meals: [],          // {id, date, time, type, text, kcal, protein, sugar, photoId}
   weights: [],        // {date, value}
   customExercises: [],// {name, group}
   activeWorkoutId: null,
@@ -105,6 +105,9 @@ function syncTargets() {
   state.settings.calorieTarget = t.kcal;
   state.settings.proteinTarget = t.protein;
 }
+
+// Daily sugar guide: about 10% of calories (WHO's limit for added/free sugar), 4 kcal per gram.
+function sugarLimit() { return Math.max(25, Math.round((num(state.settings.calorieTarget) * 0.1) / 4 / 5) * 5); }
 
 function cmToFtIn(cm) {
   const totalIn = num(cm) / 2.54;
@@ -257,7 +260,7 @@ function summarizeSets(sets, group) {
 
 function mealsOn(key) { return state.meals.filter((m) => m.date === key); }
 function totals(meals) {
-  return meals.reduce((t, m) => ({ kcal: t.kcal + num(m.kcal), protein: t.protein + num(m.protein) }), { kcal: 0, protein: 0 });
+  return meals.reduce((t, m) => ({ kcal: t.kcal + num(m.kcal), protein: t.protein + num(m.protein), sugar: t.sugar + num(m.sugar) }), { kcal: 0, protein: 0, sugar: 0 });
 }
 
 // ---------- Suggestions engine ----------
@@ -336,6 +339,7 @@ function buildSuggestions() {
   if (nowMin > minutesOf(mt.dinner) + 30 && tMeals.length) {
     const gap = s.proteinTarget - t.protein;
     if (gap > 15) out.push({ ico: '🥚', title: `${Math.round(gap)} g protein short today`, text: `A snack like Greek yogurt (20 g), a protein shake (24 g) or cottage cheese (25 g) would close the gap.`, prio: 6 });
+    if (t.sugar > sugarLimit()) out.push({ ico: '🍬', title: `${Math.round(t.sugar)} g sugar today`, text: `Above your ~${sugarLimit()} g guide. Swap sweet drinks and desserts for fruit, yogurt or nuts.`, prio: 4 });
     if (t.kcal > s.calorieTarget * 1.1) out.push({ ico: '🍽️', title: `${Math.round(t.kcal - s.calorieTarget)} kcal over target`, text: 'No stress — balance it out over the week, not with a crash day tomorrow.', prio: 4 });
   } else if (tMeals.length && t.protein < s.proteinTarget * 0.35 && nowMin > minutesOf(mt.lunch) + 60) {
     out.push({ ico: '🍗', title: 'Protein is low so far today', text: `${Math.round(t.protein)} g of ${s.proteinTarget} g. Build dinner around a protein source.`, prio: 5 });
@@ -498,7 +502,7 @@ const VIEWS = {
     const t = totals(meals);
     const s = state.settings;
     return `
-      ${hasAI() && isToday ? `<div class="card"><h3>💬 What did you eat?</h3><p class="muted small" style="margin:0 0 6px">Snap or describe it — the coach estimates calories & protein and logs it.</p>${composerHTML('food', 'e.g. paneer wrap and a mango lassi')}${recentReplyHTML('food')}</div>` : ''}
+      ${hasAI() && isToday ? `<div class="card"><h3>💬 What did you eat?</h3><p class="muted small" style="margin:0 0 6px">Snap or describe it — the coach estimates calories, protein & sugar and logs it.</p>${composerHTML('food', 'e.g. paneer wrap and a mango lassi')}${recentReplyHTML('food')}</div>` : ''}
       <div class="daynav">
         <button data-action="food-day" data-arg="-1">‹</button>
         <b>${isToday ? 'Today' : fmtDate(parseKey(key), { weekday: 'long', month: 'short', day: 'numeric' })}</b>
@@ -509,6 +513,8 @@ const VIEWS = {
           <div class="bar"><i class="${t.kcal > s.calorieTarget ? 'over' : ''}" style="width:${Math.min(100, (t.kcal / s.calorieTarget) * 100)}%"></i></div></div>
         <div class="stat"><div class="label">Protein</div><div class="value">${Math.round(t.protein)} <small>/ ${s.proteinTarget} g</small></div>
           <div class="bar"><i style="width:${Math.min(100, (t.protein / s.proteinTarget) * 100)}%"></i></div></div>
+        <div class="stat" style="grid-column:span 2"><div class="label">Sugar <span class="small">(guide: under ~${sugarLimit()} g)</span></div><div class="value">${Math.round(t.sugar)} <small>/ ${sugarLimit()} g</small></div>
+          <div class="bar"><i class="${t.sugar > sugarLimit() ? 'over' : ''}" style="width:${Math.min(100, (t.sugar / sugarLimit()) * 100)}%"></i></div></div>
       </div>
       ${MEAL_TYPES.map((type) => {
         const list = meals.filter((m) => m.type === type).sort((a, b) => a.time.localeCompare(b.time));
@@ -517,7 +523,7 @@ const VIEWS = {
           <div class="card">
             <div class="row between">
               <h2 style="margin:0">${MEAL_ICON[type]} ${cap(type)}</h2>
-              <span class="muted small">${list.length ? `${Math.round(mt.kcal)} kcal · ${Math.round(mt.protein)} g` : ''}</span>
+              <span class="muted small">${list.length ? `${Math.round(mt.kcal)} kcal · ${Math.round(mt.protein)} g protein${mt.sugar ? ` · ${Math.round(mt.sugar)} g sugar` : ''}` : ''}</span>
             </div>
             ${list.map(mealRow).join('')}
             <div class="row" style="margin-top:8px">
@@ -575,7 +581,7 @@ const VIEWS = {
       <div class="card"><h2>Workouts per week</h2>${barChart(weeks.map((w) => ({ label: w.label, value: w.n })), state.settings.workoutsPerWeek)}</div>
 
       <div class="card"><h2>Calories, last 7 days</h2>${barChart(days.map((d) => ({ label: fmtDate(parseKey(d.k), { weekday: 'narrow' }), value: Math.round(d.kcal) })), state.settings.calorieTarget)}
-        <p class="muted small" style="margin:4px 0 0">Avg protein (days logged): ${(() => { const l = days.filter((d) => d.kcal || d.protein); return l.length ? Math.round(l.reduce((a, d) => a + d.protein, 0) / l.length) : 0; })()} g</p>
+        <p class="muted small" style="margin:4px 0 0">${(() => { const l = days.filter((d) => d.kcal || d.protein); const avg = (f) => (l.length ? Math.round(l.reduce((a, d) => a + d[f], 0) / l.length) : 0); return `Avg per logged day: protein ${avg('protein')} g · sugar ${avg('sugar')} g`; })()}</p>
       </div>
 
       <div class="card"><h2>Sets per muscle group (7 days)</h2>
@@ -687,7 +693,7 @@ function mealRow(m) {
       ${m.photoId ? `<img class="thumb" data-photo="${m.photoId}" alt="">` : ''}
       <div class="grow">
         <div class="title">${esc(m.text || 'Meal')}</div>
-        <div class="muted small">${fmt12(m.time)}${m.kcal ? ` · ${num(m.kcal)} kcal` : ''}${m.protein ? ` · ${num(m.protein)} g protein` : ''}</div>
+        <div class="muted small">${fmt12(m.time)}${m.kcal ? ` · ${num(m.kcal)} kcal` : ''}${m.protein ? ` · ${num(m.protein)} g protein` : ''}${m.sugar ? ` · ${num(m.sugar)} g sugar` : ''}</div>
       </div>
     </div>`;
 }
@@ -1128,11 +1134,11 @@ function setSheet(i, j) {
 
 function mealSheet(meal, defaultType, openCamera) {
   const editing = !!meal;
-  const m = meal || { type: defaultType, date: foodDayForNewMeal(), time: nowTime(), text: '', kcal: '', protein: '', photoId: null };
+  const m = meal || { type: defaultType, date: foodDayForNewMeal(), time: nowTime(), text: '', kcal: '', protein: '', sugar: '', photoId: null };
   let pendingPhoto = null; // Blob
   let removePhoto = false;
   const recentFoods = [];
-  [...state.meals].reverse().forEach((x) => { if (x.text && !recentFoods.some((r) => r.name === x.text)) recentFoods.push({ name: x.text, kcal: x.kcal, protein: x.protein }); });
+  [...state.meals].reverse().forEach((x) => { if (x.text && !recentFoods.some((r) => r.name === x.text)) recentFoods.push({ name: x.text, kcal: x.kcal, protein: x.protein, sugar: x.sugar }); });
 
   openSheet(`
     <h2>${editing ? 'Edit meal' : 'Log a meal'}</h2>
@@ -1144,11 +1150,12 @@ function mealSheet(meal, defaultType, openCamera) {
     <input id="m-text" list="food-list" value="${esc(m.text)}" placeholder="e.g. Chicken breast with rice" autocomplete="off">
     <datalist id="food-list">${[...recentFoods, ...FOODS].map((f) => `<option value="${esc(f.name)}">`).join('')}</datalist>
     ${!editing && recentFoods.length ? `<div class="chips" style="margin-top:8px">${recentFoods.slice(0, 6).map((f, i) => `<button class="chip" data-recent="${i}">${esc(f.name)}</button>`).join('')}</div>` : ''}
-    <div class="grid2">
-      <div><label>Calories (kcal)</label><input id="m-kcal" type="number" inputmode="numeric" value="${m.kcal || ''}" placeholder="optional"></div>
-      <div><label>Protein (g)</label><input id="m-protein" type="number" inputmode="numeric" value="${m.protein || ''}" placeholder="optional"></div>
+    <div class="grid2" style="grid-template-columns:1fr 1fr 1fr">
+      <div><label>Calories</label><input id="m-kcal" type="number" inputmode="numeric" value="${m.kcal || ''}" placeholder="kcal"></div>
+      <div><label>Protein (g)</label><input id="m-protein" type="number" inputmode="numeric" value="${m.protein || ''}" placeholder="g"></div>
+      <div><label>Sugar (g)</label><input id="m-sugar" type="number" inputmode="numeric" value="${m.sugar || ''}" placeholder="g"></div>
     </div>
-    ${hasAI() ? '<button class="btn-sm btn-block" id="m-ai" style="margin-top:8px">✨ Estimate calories & protein with AI</button>' : ''}
+    ${hasAI() ? '<button class="btn-sm btn-block" id="m-ai" style="margin-top:8px">✨ Estimate calories, protein & sugar with AI</button>' : ''}
     <label>Photo</label>
     <div class="row">
       <label class="btn btn-sm file-btn" style="margin:0;color:var(--text)">📸 Camera<input id="m-cam" type="file" accept="image/*" capture="environment"></label>
@@ -1158,9 +1165,9 @@ function mealSheet(meal, defaultType, openCamera) {
     <img id="m-preview" class="photo-preview ${m.photoId ? '' : 'hidden'}" ${m.photoId ? `data-photo="${m.photoId}"` : ''} alt="">
     <button class="btn-primary btn-block" id="m-save" style="margin-top:14px">${editing ? 'Save changes' : 'Save meal'}</button>
     ${editing ? '<button class="btn-danger btn-block" id="m-del">Delete meal</button>' : ''}`, (sheet) => {
-    const text = $('#m-text', sheet), kcal = $('#m-kcal', sheet), prot = $('#m-protein', sheet), prev = $('#m-preview', sheet);
+    const text = $('#m-text', sheet), kcal = $('#m-kcal', sheet), prot = $('#m-protein', sheet), sug = $('#m-sugar', sheet), prev = $('#m-preview', sheet);
 
-    const fill = (f) => { text.value = f.name; if (f.kcal) kcal.value = f.kcal; if (f.protein) prot.value = f.protein; };
+    const fill = (f) => { text.value = f.name; if (f.kcal) kcal.value = f.kcal; if (f.protein) prot.value = f.protein; if (f.sugar != null && f.sugar !== '') sug.value = f.sugar; };
     sheet.addEventListener('click', (e) => {
       const b = e.target.closest('[data-recent]');
       if (b) fill(recentFoods[Number(b.dataset.recent)]);
@@ -1200,10 +1207,11 @@ function mealSheet(meal, defaultType, openCamera) {
         if (!text.value.trim() && est.description) text.value = est.description;
         if (est.kcal) kcal.value = Math.round(num(est.kcal));
         if (est.protein) prot.value = Math.round(num(est.protein));
+        if (est.sugar != null) sug.value = Math.round(num(est.sugar));
         aiBtn.textContent = '✨ Estimated — edit if needed';
       } catch (err) {
         toast(err.message);
-        aiBtn.textContent = '✨ Estimate calories & protein with AI';
+        aiBtn.textContent = '✨ Estimate calories, protein & sugar with AI';
       }
       aiBtn.disabled = false;
     });
@@ -1217,6 +1225,7 @@ function mealSheet(meal, defaultType, openCamera) {
         text: text.value.trim(),
         kcal: num(kcal.value) || '',
         protein: num(prot.value) || '',
+        sugar: sug.value === '' ? '' : num(sug.value),
       });
       if ((pendingPhoto || removePhoto) && rec.photoId) { await photoDB.del(rec.photoId); photoURLs.delete(rec.photoId); rec.photoId = null; }
       if (pendingPhoto) { rec.photoId = uid(); await photoDB.put(rec.photoId, pendingPhoto); }
@@ -1371,7 +1380,7 @@ window.addEventListener('DOMContentLoaded', () => {
   handleDeepLink();
 });
 $('#settings-btn').addEventListener('click', () => go('settings'));
-const APP_VERSION = '2.504';
+const APP_VERSION = '2.505';
 if ('serviceWorker' in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
   let reloaded = false;

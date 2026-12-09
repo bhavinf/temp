@@ -32,15 +32,15 @@ const MUSCLE_GROUPS = ['Chest', 'Back', 'Legs', 'Shoulders', 'Arms', 'Core', 'Ca
 
 // Rough values per typical serving. Shown as quick-fill suggestions; always editable.
 const FOODS = [
-  ['2 eggs (boiled)', 155, 13], ['3-egg omelette', 280, 19], ['Oatmeal (1 cup cooked)', 160, 6],
-  ['Greek yogurt (200 g)', 130, 20], ['Banana', 105, 1], ['Apple', 95, 0],
-  ['Toast with peanut butter', 270, 10], ['Protein shake (1 scoop)', 120, 24],
-  ['Chicken breast (150 g)', 250, 46], ['Salmon (150 g)', 310, 33], ['Tuna (1 can)', 130, 29],
-  ['Paneer (100 g)', 265, 18], ['Tofu (150 g)', 120, 13], ['Rice (1 cup cooked)', 205, 4],
-  ['Roti / chapati (1)', 105, 3], ['Dal (1 bowl)', 180, 12], ['Rajma / chana (1 bowl)', 230, 13],
-  ['Mixed salad', 80, 3], ['Pasta (1 plate)', 400, 14], ['Sandwich', 350, 18],
-  ['Burger', 550, 28], ['Pizza (2 slices)', 570, 24], ['Burrito', 600, 27],
-  ['Almonds (handful, 28 g)', 165, 6], ['Milk (1 glass)', 150, 8], ['Coffee with milk', 60, 3],
-  ['Cottage cheese (1 cup)', 220, 25], ['Sweet potato (medium)', 115, 2],
-  ['Poha (1 plate)', 250, 5], ['Idli (3) with sambar', 280, 10], ['Dosa with chutney', 330, 7],
-].map(([name, kcal, protein]) => ({ name, kcal, protein }));
+  ['2 eggs (boiled)', 155, 13, 1], ['3-egg omelette', 280, 19, 1], ['Oatmeal (1 cup cooked)', 160, 6, 1],
+  ['Greek yogurt (200 g)', 130, 20, 7], ['Banana', 105, 1, 14], ['Apple', 95, 0, 19],
+  ['Toast with peanut butter', 270, 10, 5], ['Protein shake (1 scoop)', 120, 24, 2],
+  ['Chicken breast (150 g)', 250, 46, 0], ['Salmon (150 g)', 310, 33, 0], ['Tuna (1 can)', 130, 29, 0],
+  ['Paneer (100 g)', 265, 18, 2], ['Tofu (150 g)', 120, 13, 1], ['Rice (1 cup cooked)', 205, 4, 0],
+  ['Roti / chapati (1)', 105, 3, 0], ['Dal (1 bowl)', 180, 12, 2], ['Rajma / chana (1 bowl)', 230, 13, 3],
+  ['Mixed salad', 80, 3, 4], ['Pasta (1 plate)', 400, 14, 6], ['Sandwich', 350, 18, 6],
+  ['Burger', 550, 28, 10], ['Pizza (2 slices)', 570, 24, 8], ['Burrito', 600, 27, 5],
+  ['Almonds (handful, 28 g)', 165, 6, 1], ['Milk (1 glass)', 150, 8, 12], ['Coffee with milk', 60, 3, 3],
+  ['Cottage cheese (1 cup)', 220, 25, 6], ['Sweet potato (medium)', 115, 2, 5],
+  ['Poha (1 plate)', 250, 5, 3], ['Idli (3) with sambar', 280, 10, 4], ['Dosa with chutney', 330, 7, 4],
+].map(([name, kcal, protein, sugar]) => ({ name, kcal, protein, sugar }));

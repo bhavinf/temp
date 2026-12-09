@@ -249,17 +249,17 @@ function coachContext() {
     const k = dateKey(addDays(new Date(), -i));
     const ms = mealsOn(k);
     const t = totals(ms);
-    return { date: k, kcal: Math.round(t.kcal), protein: Math.round(t.protein), meals: ms.map((m) => `[id:${m.id}] ${m.type} ${m.time}: ${m.text || '(photo)'}${m.kcal ? ` ~${m.kcal} kcal` : ''}${m.protein ? ` ${m.protein} g protein` : ''}`) };
+    return { date: k, kcal: Math.round(t.kcal), protein: Math.round(t.protein), sugar_g: Math.round(t.sugar), meals: ms.map((m) => `[id:${m.id}] ${m.type} ${m.time}: ${m.text || '(photo)'}${m.kcal ? ` ~${m.kcal} kcal` : ''}${m.protein ? ` ${m.protein} g protein` : ''}${m.sugar !== '' && m.sugar != null ? ` ${m.sugar} g sugar` : ' (sugar not recorded)'}`) };
   }).filter((d) => d.meals.length);
   const weights = [...state.weights].sort((a, b) => a.date.localeCompare(b.date)).slice(-14);
   return {
     now: `${new Date().toLocaleString()} (${new Date().toLocaleDateString(undefined, { weekday: 'long' })})`,
-    profile: (() => { const t = bodyTargets(); return { name: s.name || undefined, goal: s.goal, sex: s.sex || undefined, age: s.age || undefined, height_cm: s.heightCm || undefined, latest_weight_kg: t ? Math.round(t.kg * 10) / 10 : undefined, bmi: t ? t.bmi : undefined, activity_level: s.activity, resting_burn_kcal: t ? t.bmr : undefined, maintenance_kcal: t ? t.maintenance : undefined, maintenance_source: t ? (t.watch ? `Apple Watch avg ${t.watch.avg} active kcal/day` : 'activity level estimate') : undefined, daily_calorie_target: s.calorieTarget, daily_protein_target_g: s.proteinTarget, targets_auto_calculated: !!(s.autoTargets && t), workouts_per_week_goal: s.workoutsPerWeek, weight_unit: s.unit, meal_times: s.mealTimes }; })(),
+    profile: (() => { const t = bodyTargets(); return { name: s.name || undefined, goal: s.goal, sex: s.sex || undefined, age: s.age || undefined, height_cm: s.heightCm || undefined, latest_weight_kg: t ? Math.round(t.kg * 10) / 10 : undefined, bmi: t ? t.bmi : undefined, activity_level: s.activity, resting_burn_kcal: t ? t.bmr : undefined, maintenance_kcal: t ? t.maintenance : undefined, maintenance_source: t ? (t.watch ? `Apple Watch avg ${t.watch.avg} active kcal/day` : 'activity level estimate') : undefined, daily_calorie_target: s.calorieTarget, daily_protein_target_g: s.proteinTarget, daily_sugar_guide_g: sugarLimit(), targets_auto_calculated: !!(s.autoTargets && t), workouts_per_week_goal: s.workoutsPerWeek, weight_unit: s.unit, meal_times: s.mealTimes }; })(),
     workout_in_progress: aw ? { workout_id: aw.id, started: fmtTime(aw.start), exercises: aw.exercises.map((e) => `${e.name} [${e.group}]: ${summarizeSets(e.sets, e.group)}`) } : null,
     workouts_last_3_weeks: recentWorkouts,
     workouts_this_week: done.filter((w) => new Date(w.start) >= startOfWeek()).length,
     food_last_7_days: mealsByDay,
-    today_totals: (() => { const t = totals(mealsOn(today)); return { kcal: Math.round(t.kcal), protein: Math.round(t.protein) }; })(),
+    today_totals: (() => { const t = totals(mealsOn(today)); return { kcal: Math.round(t.kcal), protein: Math.round(t.protein), sugar_g: Math.round(t.sugar) }; })(),
     body_weight_recent: weights,
     apple_watch_last_7_days: healthContext(),
     known_exercises: allExercises().map((e) => e.name).join(', '),
@@ -278,12 +278,12 @@ You can also LOG things into the app for the user by returning actions. Always a
 Available actions:
 - {"type":"log_sets","exercise":"Exercise Name","muscle_group":"Chest|Back|Legs|Shoulders|Arms|Core|Cardio","sets":[{"reps":10,"weight":40}]}
     Log sets the user says they did (or that a photo clearly shows, e.g. a machine display). One entry per set. weight is in the user's unit; use 0 for bodyweight. For Cardio, "reps" = minutes and "weight" = distance in km (0 if unknown). Reuse the exact name of a known exercise when it is the same movement; otherwise use a clear Title Case name (e.g. "Dual Axis Incline Press").
-- {"type":"log_meal","meal":"breakfast|lunch|dinner|snack","description":"short description","kcal":450,"protein":30}
-    Log food the user says they ate or shows in a photo. Estimate kcal and protein (grams) realistically from the description/photo and portion size. Choose the meal from what they say, otherwise from the time of day and their meal times.
+- {"type":"log_meal","meal":"breakfast|lunch|dinner|snack","description":"short description","kcal":450,"protein":30,"sugar":12}
+    Log food the user says they ate or shows in a photo. Estimate kcal, protein (grams) and total sugar (grams, including natural sugar from fruit and milk) realistically from the description/photo and portion size. Choose the meal from what they say, otherwise from the time of day and their meal times.
 - {"type":"log_weight","value":78.4}  Log body weight in the user's unit.
 - {"type":"finish_workout"}  Only when the user says they are done with the workout in progress.
-- {"type":"update_meal","id":"<meal id>","meal":"breakfast|lunch|dinner|snack","description":"...","kcal":300,"protein":12}
-    Change a meal that is ALREADY logged (include only the fields that change; re-estimate kcal/protein when the food or amount changes).
+- {"type":"update_meal","id":"<meal id>","meal":"breakfast|lunch|dinner|snack","description":"...","kcal":300,"protein":12,"sugar":5}
+    Change a meal that is ALREADY logged (include only the fields that change; re-estimate kcal/protein/sugar when the food or amount changes). Also use it to fill in sugar for meals marked "(sugar not recorded)" when the user asks.
 - {"type":"delete_meal","id":"<meal id>"}  Remove a logged meal (e.g. a duplicate, or the user says it's wrong).
 - {"type":"update_exercise","workout_id":"<workout id>","exercise":"Current Exercise Name","new_name":"optional","sets":[{"reps":10,"weight":40}]}
     Fix an exercise that is ALREADY logged. "sets" replaces ALL of that exercise's sets in that workout.
@@ -298,7 +298,7 @@ Rules:
 - "2 sets of 10 at 40" means two sets of 10 reps at 40. "3x8 @ 60" means three sets of 8 reps at 60.
 - When you log something, confirm it briefly in "reply" (the app also shows what was logged) and add one useful coaching tip when relevant (e.g. progressive overload vs. last time, protein left for the day).
 - For a photo of gym equipment without numbers, identify the exercise, explain how to do it well, and ask for reps/weight.
-- For a meal photo, describe what you see, estimate calories/protein, and log it.
+- For a meal photo, describe what you see, estimate calories/protein/sugar, and log it.
 - Be honest that calorie numbers from photos are estimates. Give safe, evidence-based advice; no extreme diets; suggest seeing a professional for pain, injury or medical issues.
 - Never invent data the user did not give you.`;
 
@@ -351,13 +351,13 @@ function applyActions(actions, photoId, userText = '') {
         // Safety net: a "clarification" of a meal already logged today updates it instead of duplicating it.
         const existing = CORRECTION_WORDS.test(userText) && mealsOn(dateKey()).filter((m) => m.type === type).sort((x, y) => x.time.localeCompare(y.time)).pop();
         if (existing) {
-          actions.push({ type: 'update_meal', id: existing.id, description: a.description, kcal: a.kcal, protein: a.protein });
+          actions.push({ type: 'update_meal', id: existing.id, description: a.description, kcal: a.kcal, protein: a.protein, sugar: a.sugar });
           continue;
         }
-        const m = { id: uid(), date: dateKey(), time: nowTime(), type, text: String(a.description || 'Meal').slice(0, 140), kcal: Math.round(num(a.kcal)) || '', protein: Math.round(num(a.protein)) || '', photoId: null };
+        const m = { id: uid(), date: dateKey(), time: nowTime(), type, text: String(a.description || 'Meal').slice(0, 140), kcal: Math.round(num(a.kcal)) || '', protein: Math.round(num(a.protein)) || '', sugar: a.sugar != null && a.sugar !== '' ? Math.round(num(a.sugar)) : '', photoId: null };
         if (photoId && !photoUsed) { m.photoId = photoId; photoUsed = true; }
         state.meals.push(m);
-        results.push({ kind: 'meal', label: `${cap(type)}: ${m.text}${m.kcal ? ` · ${m.kcal} kcal` : ''}${m.protein ? ` · ${m.protein} g protein` : ''}`, undo: { mealId: m.id } });
+        results.push({ kind: 'meal', label: `${cap(type)}: ${m.text}${m.kcal ? ` · ${m.kcal} kcal` : ''}${m.protein ? ` · ${m.protein} g protein` : ''}${m.sugar !== '' ? ` · ${m.sugar} g sugar` : ''}`, undo: { mealId: m.id } });
       } else if (a.type === 'log_weight' && num(a.value) > 0) {
         const date = dateKey();
         const prev = state.weights.find((x) => x.date === date);
@@ -372,9 +372,10 @@ function applyActions(actions, photoId, userText = '') {
         if (a.description) m.text = String(a.description).slice(0, 140);
         if (a.kcal != null && a.kcal !== '') m.kcal = Math.round(num(a.kcal)) || '';
         if (a.protein != null && a.protein !== '') m.protein = Math.round(num(a.protein)) || '';
+        if (a.sugar != null && a.sugar !== '') m.sugar = Math.round(num(a.sugar));
         if (a.time && /^\d{1,2}:\d{2}$/.test(a.time)) m.time = a.time.padStart(5, '0');
         if (photoId && !photoUsed && !m.photoId) { m.photoId = photoId; photoUsed = true; }
-        results.push({ kind: 'meal-edit', label: `Updated ${m.type}: ${m.text}${m.kcal ? ` · ${m.kcal} kcal` : ''}${m.protein ? ` · ${m.protein} g protein` : ''}`, undo: { before } });
+        results.push({ kind: 'meal-edit', label: `Updated ${m.type}: ${m.text}${m.kcal ? ` · ${m.kcal} kcal` : ''}${m.protein ? ` · ${m.protein} g protein` : ''}${m.sugar !== '' && m.sugar != null ? ` · ${m.sugar} g sugar` : ''}`, undo: { before } });
       } else if (a.type === 'delete_meal') {
         const m = state.meals.find((x) => x.id === a.id);
         if (!m) continue;
@@ -504,8 +505,8 @@ async function askCoach(text, photoBlob, origin = 'coach', audioBlob = null) {
 async function estimateMeal(text, photoBlob) {
   const parts = [];
   if (photoBlob) parts.push({ inlineData: { mimeType: 'image/jpeg', data: await blobToBase64(photoBlob) } });
-  parts.push({ text: `Estimate this meal. Description: ${text || '(see photo)'}. Reply as JSON: {"description":"short description of the food","kcal":number,"protein":number_grams}` });
-  return parseJSON(await gemini({ system: 'You are a nutrition expert. Estimate calories and protein for the meal realistically based on typical portion sizes. Respond only with JSON.', contents: [{ role: 'user', parts }] }));
+  parts.push({ text: `Estimate this meal. Description: ${text || '(see photo)'}. Reply as JSON: {"description":"short description of the food","kcal":number,"protein":number_grams,"sugar":number_grams_total_sugar}` });
+  return parseJSON(await gemini({ system: 'You are a nutrition expert. Estimate calories, protein and total sugar (including natural sugar from fruit and milk) for the meal realistically based on typical portion sizes. Respond only with JSON.', contents: [{ role: 'user', parts }] }));
 }
 
 async function loadCoachTip(force) {
