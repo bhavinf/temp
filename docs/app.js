@@ -1146,6 +1146,7 @@ function mealSheet(meal, defaultType, openCamera) {
       <div><label>Meal</label><select id="m-type">${MEAL_TYPES.map((t) => `<option value="${t}" ${m.type === t ? 'selected' : ''}>${MEAL_ICON[t]} ${cap(t)}</option>`).join('')}</select></div>
       <div><label>Time</label><input id="m-time" type="time" value="${m.time}"></div>
     </div>
+    <label>Day</label><input id="m-date" type="date" value="${m.date}" max="${dateKey()}">
     <label>What did you eat?</label>
     <input id="m-text" list="food-list" value="${esc(m.text)}" placeholder="e.g. Chicken breast with rice" autocomplete="off">
     <datalist id="food-list">${[...recentFoods, ...FOODS].map((f) => `<option value="${esc(f.name)}">`).join('')}</datalist>
@@ -1222,6 +1223,7 @@ function mealSheet(meal, defaultType, openCamera) {
       Object.assign(rec, {
         type: $('#m-type', sheet).value,
         time: $('#m-time', sheet).value || nowTime(),
+        date: $('#m-date', sheet).value && $('#m-date', sheet).value <= dateKey() ? $('#m-date', sheet).value : (rec.date || m.date),
         text: text.value.trim(),
         kcal: num(kcal.value) || '',
         protein: num(prot.value) || '',
@@ -1380,7 +1382,7 @@ window.addEventListener('DOMContentLoaded', () => {
   handleDeepLink();
 });
 $('#settings-btn').addEventListener('click', () => go('settings'));
-const APP_VERSION = '2.505';
+const APP_VERSION = '2.506';
 if ('serviceWorker' in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
   let reloaded = false;
