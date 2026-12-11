@@ -207,3 +207,7 @@ body.kb-open .chat-dock { bottom: 0; padding-bottom: 8px; }
 .speak-btn { background: none; padding: 0 2px; font-size: 13px; opacity: .6; vertical-align: baseline; }
 .thinking-row { display: flex; align-items: center; gap: 8px; }
 .thinking-row .btn-ghost { padding: 2px 6px; margin-left: auto; }
+.seg { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { padding: 3px 10px; font-size: 13px; border-radius: 0; background: none; color: var(--muted); }
+.seg button.on { background: var(--accent); color: var(--accent-ink); font-weight: 700; }
+#sheet { transition: bottom .15s ease-out; }

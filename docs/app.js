@@ -249,6 +249,15 @@ function volume(w) {
   return w.exercises.reduce((sum, e) => sum + (isCardio(e.group) ? 0 : e.sets.reduce((s, x) => s + num(x.reps) * num(x.weight), 0)), 0);
 }
 function setCount(w) { return w.exercises.reduce((s, e) => s + e.sets.length, 0); }
+// Set weights are stored in the app's unit (settings.unit) so totals and PRs stay consistent.
+// A set entered in the other unit also keeps what was typed: {raw, unit}.
+const KG_PER_LB = 0.453592;
+function convertWeight(v, from, to) { return from === to ? v : from === 'lb' ? v * KG_PER_LB : v / KG_PER_LB; }
+function setWeightText(st) {
+  if (st.unit && st.unit !== state.settings.unit && num(st.raw)) return `${num(st.raw)} ${st.unit}`;
+  return num(st.weight) || '—';
+}
+
 function summarizeSets(sets, group) {
   if (!sets.length) return 'no sets';
   const [rl, wl] = unitLabels(group);
@@ -728,7 +737,7 @@ function activeWorkoutView(w) {
           ${tip ? `<div class="hint">💡 ${esc(tip)}</div>` : ''}
           ${e.sets.length ? `
             <table class="sets"><tr><th>Set</th><th>${rl}</th><th>${wl}</th><th></th></tr>
-              ${e.sets.map((st, j) => `<tr data-action="edit-set" data-arg="${i}:${j}"><td>${j + 1}</td><td>${num(st.reps)}</td><td>${num(st.weight) || '—'}</td>
+              ${e.sets.map((st, j) => `<tr data-action="edit-set" data-arg="${i}:${j}"><td>${j + 1}</td><td>${num(st.reps)}</td><td>${setWeightText(st)}</td>
                 <td><button class="x" data-action="remove-set" data-arg="${i}:${j}" aria-label="Remove set">✕</button></td></tr>`).join('')}
             </table>` : ''}
           ${(e.photos || []).length ? `<div class="photo-strip">${e.photos.map((p) => `<img class="thumb" data-photo="${p}" alt="">`).join('')}</div>` : ''}
@@ -802,7 +811,35 @@ function openSheet(html, onMount) {
   hydratePhotos(sheet);
   if (onMount) onMount(sheet);
 }
+// iPhone keeps fixed elements behind the keyboard: lift the sheet above it instead.
+function fitSheetToKeyboard() {
+  const vv = window.visualViewport, sheet = $('#sheet');
+  if (!vv || sheet.hidden) return;
+  const kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+  if (kb > 80) {
+    sheet.style.bottom = `${kb}px`;
+    sheet.style.maxHeight = `${Math.round(vv.height - 16)}px`;
+    sheet.style.paddingBottom = '14px';
+    const a = document.activeElement;
+    if (a && sheet.contains(a)) {
+      // Show the field with its label above it.
+      const box = a.closest('div') || a;
+      const top = box.getBoundingClientRect().top - sheet.getBoundingClientRect().top + sheet.scrollTop - 10;
+      const bottom = a.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top + sheet.scrollTop + 10;
+      if (bottom > sheet.scrollTop + sheet.clientHeight || top < sheet.scrollTop) sheet.scrollTop = Math.max(0, top);
+    }
+  } else {
+    sheet.style.bottom = sheet.style.maxHeight = sheet.style.paddingBottom = '';
+  }
+}
+if (window.visualViewport) {
+  visualViewport.addEventListener('resize', fitSheetToKeyboard);
+  visualViewport.addEventListener('scroll', fitSheetToKeyboard);
+}
+document.addEventListener('focusin', (e) => { if (e.target.closest && e.target.closest('#sheet')) setTimeout(fitSheetToKeyboard, 50); });
+
 function closeSheet() {
+  $('#sheet').style.bottom = $('#sheet').style.maxHeight = $('#sheet').style.paddingBottom = '';
   $('#sheet').hidden = true;
   $('#sheet-backdrop').hidden = true;
   $('#sheet').innerHTML = '';
@@ -1100,29 +1137,48 @@ function setSheet(i, j) {
   const editing = j !== null;
   const prev = lastPerformance(e.name, w.id);
   const base = editing ? e.sets[j] : e.sets[e.sets.length - 1] || (prev && prev.sets[Math.min(e.sets.length, prev.sets.length - 1)]) || { reps: '', weight: '' };
+  const appUnit = state.settings.unit;
+  state.exerciseUnits = state.exerciseUnits || {};
+  // Start in the unit this set (or this exercise last time) was entered in.
+  let unit = (base.unit && base.raw != null ? base.unit : null) || state.exerciseUnits[e.name] || appUnit;
+  const baseWeight = base.weight === '' || base.weight == null ? '' : round1(base.unit === unit && base.raw != null ? num(base.raw) : convertWeight(num(base.weight), appUnit, unit));
+  const step = () => (unit === 'lb' ? 5 : 2.5);
   openSheet(`
     <h2>${esc(e.name)} — set ${editing ? j + 1 : e.sets.length + 1}</h2>
     ${prev && !editing ? `<p class="muted small" style="margin:0">Last time: ${esc(summarizeSets(prev.sets, e.group))}</p>` : ''}
-    <div class="grid2">
+    <div class="grid2" style="align-items:end">
       <div><label>${cap(rl)}</label><input id="s-reps" type="number" inputmode="numeric" value="${base.reps ?? ''}"></div>
-      <div><label>${isCardio(e.group) ? 'Distance (km)' : `Weight (${wl})`}</label><input id="s-weight" type="number" inputmode="decimal" step="0.5" value="${base.weight ?? ''}" placeholder="${isCardio(e.group) ? 'optional' : '0 = bodyweight'}"></div>
+      <div>${isCardio(e.group) ? '<label>Distance (km)</label>' : `<div class="row between" style="margin:10px 0 4px;font-size:13px;color:var(--muted)">Weight <span class="seg" id="s-unit">${['kg', 'lb'].map((u) => `<button type="button" data-unit="${u}" class="${u === unit ? 'on' : ''}">${u}</button>`).join('')}</span></div>`}<input id="s-weight" type="number" inputmode="decimal" step="0.5" value="${isCardio(e.group) ? base.weight ?? '' : baseWeight}" placeholder="${isCardio(e.group) ? 'optional' : '0 = bodyweight'}"></div>
     </div>
     <div class="row" style="margin-top:8px;gap:6px">
       ${[-1, +1].map((d) => `<button class="btn-sm grow" data-bump="reps" data-d="${d}">${d > 0 ? '+' : '−'}1 ${rl}</button>`).join('')}
-      ${isCardio(e.group) ? '' : [-2.5, +2.5].map((d) => `<button class="btn-sm grow" data-bump="weight" data-d="${d}">${d > 0 ? '+' : '−'}2.5</button>`).join('')}
+      ${isCardio(e.group) ? '' : [-1, +1].map((d) => `<button class="btn-sm grow" data-bump="weight" data-d="${d}">${d > 0 ? '+' : '−'}<span data-step>${step()}</span></button>`).join('')}
     </div>
     <button class="btn-primary btn-block" id="s-save" style="margin-top:14px">${editing ? 'Update set' : 'Save set'}</button>`, (sheet) => {
     const r = $('#s-reps', sheet), wt = $('#s-weight', sheet);
     r.focus(); r.select();
     sheet.addEventListener('click', (ev) => {
+      const u = ev.target.closest('[data-unit]');
+      if (u) {
+        // Switching unit keeps the number as typed: it just says which unit it is in.
+        unit = u.dataset.unit;
+        sheet.querySelectorAll('[data-unit]').forEach((x) => x.classList.toggle('on', x === u));
+        sheet.querySelectorAll('[data-step]').forEach((x) => (x.textContent = step()));
+        return;
+      }
       const b = ev.target.closest('[data-bump]');
       if (!b) return;
       const inp = b.dataset.bump === 'reps' ? r : wt;
-      inp.value = Math.max(0, round1(num(inp.value) + Number(b.dataset.d)));
+      const d = b.dataset.bump === 'weight' ? Number(b.dataset.d) * step() : Number(b.dataset.d);
+      inp.value = Math.max(0, round1(num(inp.value) + d));
     });
     const submit = () => {
       if (!num(r.value)) return toast(`Enter ${rl}`);
-      const set = { reps: num(r.value), weight: num(wt.value) };
+      let set = { reps: num(r.value), weight: num(wt.value) };
+      if (!isCardio(e.group)) {
+        state.exerciseUnits[e.name] = unit;
+        if (unit !== appUnit && num(wt.value)) set = { reps: set.reps, weight: round1(convertWeight(num(wt.value), unit, appUnit)), raw: num(wt.value), unit };
+      }
       if (editing) e.sets[j] = set; else e.sets.push(set);
       save(); closeSheet(); render();
       if (!editing) toast(`Set ${e.sets.length} saved`);
@@ -1382,7 +1438,7 @@ window.addEventListener('DOMContentLoaded', () => {
   handleDeepLink();
 });
 $('#settings-btn').addEventListener('click', () => go('settings'));
-const APP_VERSION = '2.506';
+const APP_VERSION = '2.507';
 if ('serviceWorker' in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
   let reloaded = false;

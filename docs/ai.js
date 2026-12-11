@@ -278,7 +278,7 @@ You can also LOG things into the app for the user by returning actions. Always a
 }
 
 Available actions:
-- {"type":"log_sets","exercise":"Exercise Name","muscle_group":"Chest|Back|Legs|Shoulders|Arms|Core|Cardio","sets":[{"reps":10,"weight":40}],"date":"YYYY-MM-DD (only if not today)"}
+- {"type":"log_sets","exercise":"Exercise Name","muscle_group":"Chest|Back|Legs|Shoulders|Arms|Core|Cardio","sets":[{"reps":10,"weight":40}],"weight_unit":"kg|lb (the unit the user said; default is their app unit)","date":"YYYY-MM-DD (only if not today)"}
     Log sets the user says they did (or that a photo clearly shows, e.g. a machine display). One entry per set. weight is in the user's unit; use 0 for bodyweight. For Cardio, "reps" = minutes and "weight" = distance in km (0 if unknown). Reuse the exact name of a known exercise when it is the same movement; otherwise use a clear Title Case name (e.g. "Dual Axis Incline Press").
 - {"type":"log_meal","meal":"breakfast|lunch|dinner|snack","description":"short description","kcal":450,"protein":30,"sugar":12,"date":"YYYY-MM-DD (only if not today)","time":"HH:MM (optional)"}
     Log food the user says they ate or shows in a photo. Estimate kcal, protein (grams) and total sugar (grams, including natural sugar from fruit and milk) realistically from the description/photo and portion size. Choose the meal from what they say, otherwise from the time of day and their meal times.
@@ -343,7 +343,10 @@ function applyActions(actions, photoId, userText = '') {
     try {
       if (a.type === 'log_sets' && a.exercise && Array.isArray(a.sets) && a.sets.length) {
         const ex = canonicalExercise(a.exercise, a.muscle_group);
-        const sets = a.sets.map((s) => ({ reps: num(s.reps), weight: num(s.weight) })).filter((s) => s.reps > 0);
+        const wu = ['kg', 'lb'].includes(a.weight_unit) ? a.weight_unit : state.settings.unit;
+        const sets = a.sets.map((s) => (wu !== state.settings.unit && num(s.weight)
+          ? { reps: num(s.reps), weight: round1(convertWeight(num(s.weight), wu, state.settings.unit)), raw: num(s.weight), unit: wu }
+          : { reps: num(s.reps), weight: num(s.weight) })).filter((s) => s.reps > 0);
         if (!sets.length) continue;
         const day = actionDate(a);
         let w = day === dateKey() ? activeWorkout() : null;
